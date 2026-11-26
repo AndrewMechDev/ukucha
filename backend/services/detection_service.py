@@ -1,19 +1,8 @@
-"""DetectionService: corre el pipeline completo de deteccion (caidas + EPP +
-entorno/escombros + fusion) sobre frames JPEG ya reensamblados por
-FrameReassembler.
-
-Reusa exactamente detectors/fall_detector.py, detectors/epp_detector.py,
-detectors/rescue_detector.py y la logica de fusion de ukucha_detector.py
-(classify_rubble_victims, link_victims_access, draw_blocked_access,
-pick_device) — nada se reimplementa aca, solo se orquesta sobre una fuente
-de frames distinta a la webcam (JPEG reensamblado desde el enlace serial
-en vez de WebcamStream).
-"""
+"""Run shared vision observations on JPEG input, independent of its transport."""
 from __future__ import annotations
 
 import logging
 import time
-from math import hypot
 from pathlib import Path
 from typing import Optional
 
@@ -23,12 +12,8 @@ import numpy as np
 from detectors.epp_detector import CONF_EPP_DEFAULT, CONF_VICTIM_DEFAULT, EppDetector
 from detectors.fall_detector import FallDetector
 from detectors.rescue_detector import CONF_ENV_DEFAULT, RescueDetector
-from ukucha_detector import (
-    classify_rubble_victims,
-    draw_blocked_access,
-    link_victims_access,
-    pick_device,
-)
+from detectors.vision_overlay import PersonOverlay, RescueObservations, empty_environment, empty_ppe
+from ukucha_detector import draw_blocked_access, pick_device
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +37,7 @@ class DetectionService:
         conf_victim: float = CONF_VICTIM_DEFAULT,
         conf_epp: float = CONF_EPP_DEFAULT,
         conf_env: float = CONF_ENV_DEFAULT,
-        route_frac: float = 0.35,
+        route_frac: float = 0.35,  # Legacy argument; no automatic route inference.
         enable_fall: bool = True,
         enable_epp: bool = True,
         enable_rescue: bool = True,
@@ -69,7 +54,6 @@ class DetectionService:
         self.conf_victim = conf_victim
         self.conf_epp = conf_epp
         self.conf_env = conf_env
-        self.route_frac = route_frac
         self.show_all_epp = show_all_epp
 
         self.fall_detector = FallDetector(device=self.device) if enable_fall else None
@@ -77,7 +61,8 @@ class DetectionService:
         self.rescue_detector = RescueDetector(device=self.device) if enable_rescue else None
 
         self._frame_idx = 0
-        self._last_env_result = None
+        self._overlay = PersonOverlay()
+        self._rescue_observations = RescueObservations()
         logger.info("DetectionService listo (fall=%s epp=%s rescue=%s, env_every=%d)",
                     enable_fall, enable_epp, enable_rescue, self.env_every)
 
@@ -114,69 +99,43 @@ class DetectionService:
 
         self._frame_idx += 1
         now = time.monotonic()
-        h, w = frame.shape[:2]
-        diag = hypot(w, h)
 
         # Copia limpia para inferencia; 'frame' es el canvas que acumula las
         # anotaciones de las 3 capas (mismo patron que ukucha_detector.py).
         infer_frame = frame.copy()
 
         fall_result = {"hay_alerta": False, "hay_critica": False, "personas": []}
+        fall_persons = None
         if self.fall_detector is not None:
             fall_result = self.fall_detector.process(
-                infer_frame, now, mostrar_landmarks=True, device=self.device, canvas=frame
+                infer_frame, now, mostrar_landmarks=False, device=self.device,
+                canvas=frame, draw_people=False,
             )
+            fall_persons = fall_result["personas"]
 
-        accesses, hazards, civilians, rescue_teams, blocked = [], [], [], [], []
-        n_env = 0
-        if self.rescue_detector is not None:
-            recompute_env = (
-                self.env_every <= 1
-                or self._frame_idx % self.env_every == 0
-                or self._last_env_result is None
-            )
-            if recompute_env:
-                self._last_env_result = self.rescue_detector.process(
-                    infer_frame, conf_env=self.conf_env
-                )
-                if self._last_env_result is not None:
-                    frame[:] = self._last_env_result.plot(img=frame)
-            if self._last_env_result is not None:
-                accesses = self.rescue_detector.extract_access(
-                    self._last_env_result, conf_env=self.conf_env
-                )
-                env_info = self.rescue_detector.extract_hazards(
-                    self._last_env_result, conf_env=self.conf_env
-                )
-                hazards = env_info["hazards"]
-                civilians = env_info["civilians"]
-                rescue_teams = env_info["rescue_teams"]
-                blocked = env_info["blocked"]
-                n_env = self.rescue_detector.count_detections(self._last_env_result)
+        fresh = self.rescue_detector is not None and (self._frame_idx - 1) % self.env_every == 0
+        env = empty_environment()
+        result = None
+        if fresh:
+            result = self.rescue_detector.process(infer_frame, conf_env=self.conf_env)
+            env.update(self.rescue_detector.extract_hazards(result, conf_env=self.conf_env))
+            env["accesses"] = self.rescue_detector.extract_access(result, conf_env=self.conf_env)
+            env["n_env"] = self.rescue_detector.count_detections(result)
 
-        victims, n_rescuer, n_epp, bodyparts = [], 0, 0, []
+        ppe = empty_ppe()
         if self.epp_detector is not None:
-            info_epp = self.epp_detector.process(
+            ppe = self.epp_detector.process(
                 infer_frame, conf_victim=self.conf_victim, conf_epp=self.conf_epp,
-                show_all_epp=self.show_all_epp, canvas=frame,
-            )
-            victims = info_epp["victims"]
-            n_rescuer = info_epp["n_rescuer"]
-            n_epp = info_epp["n_epp"]
-            bodyparts = info_epp.get("bodyparts", [])
-
-        n_routes = 0
-        if victims and accesses:
-            n_routes = link_victims_access(frame, victims, accesses, self.route_frac * diag)
-
-        fusion = {"rubble_victims": [], "n_fall_rubble": 0, "n_risk_zones": 0, "n_civilians": 0}
-        if hazards or civilians:
-            fusion = classify_rubble_victims(
-                frame, bodyparts, hazards, civilians, victims, fall_result.get("personas", [])
+                show_all_epp=self.show_all_epp, draw=False,
             )
 
-        if blocked:
-            draw_blocked_access(frame, blocked)
+        people = self._overlay.people(fall_persons, ppe)
+        entrapment_ids = self._rescue_observations.update(
+            frame, now, people, ppe, result, fresh, self.conf_env,
+        )
+        self._overlay.draw(frame, people, ppe)
+        if env["blocked"]:
+            draw_blocked_access(frame, env["blocked"])
 
         ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_QUALITY])
         if not ok:
@@ -191,14 +150,10 @@ class DetectionService:
             "timestamp_ms": timestamp_ms,
             "annotated_jpeg": annotated_jpeg,
             "fall": fall_result,
-            "epp": {
-                "victims": victims, "n_rescuer": n_rescuer, "n_epp": n_epp, "bodyparts": bodyparts,
-            },
-            "env": {
-                "accesses": accesses, "hazards": hazards, "civilians": civilians,
-                "rescue_teams": rescue_teams, "blocked": blocked, "n_env": n_env,
-            },
-            "fusion": {**fusion, "n_routes": n_routes},
+            "people": people,
+            "epp": ppe,
+            "env": env,
+            "fusion": {"possible_entrapment_ids": entrapment_ids},
         }
 
 
@@ -229,12 +184,12 @@ if __name__ == "__main__":
         img = cv2.imdecode(np.frombuffer(result["annotated_jpeg"], np.uint8), cv2.IMREAD_COLOR)
         ok_decode = img is not None
         logger.info(
-            "Frame %d: %.0fms | victimas=%d rescatistas=%d epp=%d | "
-            "alerta_caida=%s critica=%s | env=%d rubble_victims=%d | jpeg_anotado_valido=%s",
+            "Frame %d: %.0fms | personas=%d epp=%d | alerta_caida=%s critica=%s | "
+            "env=%d possible_entrapments=%d | jpeg_anotado_valido=%s",
             frame_id, latency * 1000,
-            len(result["epp"]["victims"]), result["epp"]["n_rescuer"], result["epp"]["n_epp"],
+            len(result["people"]), result["epp"]["n_epp"],
             result["fall"]["hay_alerta"], result["fall"]["hay_critica"],
-            result["env"]["n_env"], len(result["fusion"]["rubble_victims"]),
+            result["env"]["n_env"], len(result["fusion"]["possible_entrapment_ids"]),
             ok_decode,
         )
 

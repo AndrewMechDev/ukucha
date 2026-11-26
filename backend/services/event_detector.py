@@ -15,7 +15,7 @@ class EventDetector:
     def __init__(self):
         self._prev_alerta = False
         self._prev_critica = False
-        self._prev_rubble = False
+        self._prev_entrapments: set[str] = set()
 
     def detect(self, output: EnrichedFrameOutput) -> List[dict]:
         events: List[dict] = []
@@ -35,13 +35,13 @@ class EventDetector:
         self._prev_alerta = output.fall.hay_alerta
         self._prev_critica = output.fall.hay_critica
 
-        rubble_now = output.fusion.n_rubble_victims > 0
-        if rubble_now and not self._prev_rubble:
+        entrapments = set(output.fusion.possible_entrapment_ids)
+        for track_key in sorted(entrapments - self._prev_entrapments):
             events.append({
-                "tipo": "persona_bajo_escombros", "frame_id": output.frame_id,
+                "tipo": "posible_atrapamiento", "frame_id": output.frame_id,
                 "event_timestamp": output.timestamp, "gps": gps,
-                "detalle": f"{output.fusion.n_rubble_victims} victima(s)",
+                "detalle": f"Indicio visual compatible con atrapamiento ({track_key})",
             })
-        self._prev_rubble = rubble_now
+        self._prev_entrapments = entrapments
 
         return events

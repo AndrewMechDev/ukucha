@@ -25,6 +25,7 @@ export type FusionInfo = {
   n_risk_zones: number;
   n_civilians: number;
   n_routes: number;
+  possible_entrapment_ids?: string[];
 };
 
 export type AudioState = {

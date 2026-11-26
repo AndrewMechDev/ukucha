@@ -48,6 +48,7 @@ class FusionInfo(BaseModel):
     n_risk_zones: int
     n_civilians: int
     n_routes: int
+    possible_entrapment_ids: List[str] = Field(default_factory=list)
 
 
 class AudioState(BaseModel):

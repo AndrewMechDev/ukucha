@@ -1,19 +1,4 @@
-"""
-epp_detector.py — Deteccion de EPP (Equipo de Proteccion Personal) y
-clasificacion victima/rescatista, modulo reusable.
-
-Modelo: yolo8m.pt (SH17, 17 clases: person, helmet, safety-vest, gloves,
-ear-mufs, etc). Entrenado por el equipo (Anderbstz/data), reusado aqui.
-
-Logica adaptada de run_ukucha_dual.py (analyze_people): una persona con
-EPP fuerte encima (casco/chaleco/traje) se clasifica como RESCATISTA
-(verde); sin EPP, como VICTIMA (rojo). Partes de cuerpo aisladas
-(mano/pie/cabeza) fuera de cualquier persona tambien cuentan como
-posible victima.
-
-Modelo standalone: correr `python detectors/epp_detector.py` para probar
-solo esta capa con la webcam.
-"""
+"""SH17 person, body-part and PPE observations; no incident or role inference."""
 from pathlib import Path
 
 import cv2
@@ -23,27 +8,14 @@ MODELO_EPP = str(Path(__file__).resolve().parents[1] / "models" / "epp_yolo8m.pt
 
 PERSON_CLASS = "person"
 BODYPART = {"head", "face", "hands", "foot"}
-RESCUER_SIGNAL = {"helmet", "safety-vest", "safety-suit", "medical-suit"}
+PRIMARY_EQUIP = {"helmet", "safety-vest", "safety-suit", "medical-suit"}
 EQUIP_OTHER = {"gloves", "face-mask", "face-guard", "glasses", "shoes", "ear-mufs", "tool"}
 
-COL_VICTIM = (0, 0, 255)      # rojo
-COL_RESCUER = (0, 200, 0)     # verde
-COL_EQUIP = (0, 165, 255)     # naranja
+COL_PERSON = (230, 180, 40)
+COL_EQUIP = (0, 165, 255)
 
-CONF_VICTIM_DEFAULT = 0.25    # umbral bajo: recall de victimas/personas
-CONF_EPP_DEFAULT = 0.30       # umbral para EPP de rescatista (casco/chaleco)
-
-BODYPART_ES = {"head": "cabeza", "face": "rostro", "hands": "manos", "foot": "pie"}
-
-
-def _center(xyxy):
-    x1, y1, x2, y2 = xyxy
-    return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-
-
-def _inside(pt, box):
-    x1, y1, x2, y2 = box
-    return x1 <= pt[0] <= x2 and y1 <= pt[1] <= y2
+CONF_VICTIM_DEFAULT = 0.25  # Legacy argument name; applies to people and body parts.
+CONF_EPP_DEFAULT = 0.30
 
 
 def _box_id(b):
@@ -60,21 +32,14 @@ def _label_box(frame, box, color, text):
     x1, y1, x2, y2 = map(int, box)
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
     (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-    cv2.rectangle(frame, (x1, y1 - th - 6), (x1 + tw + 4, y1), color, -1)
-    cv2.putText(frame, text, (x1 + 2, y1 - 4),
+    label_y = max(0, y1 - th - 6)
+    cv2.rectangle(frame, (x1, label_y), (x1 + tw + 4, label_y + th + 6), color, -1)
+    cv2.putText(frame, text, (x1 + 2, label_y + th + 2),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
 
 class EppDetector:
-    """
-    Encapsula YOLO (yolo8m.pt, SH17) con tracking ByteTrack. Uso:
-        ed = EppDetector()
-        info = ed.process(frame)
-        # info = {"victims": [(tid, bbox, confirmable), ...], "n_rescuer": int, "n_epp": int}
-        # confirmable=True: persona completa detectada (puede confirmarse como evidencia)
-        # confirmable=False: parte de cuerpo aislada (solo visual, no dispara evidencia)
-    Dibuja directamente sobre el frame recibido (in-place).
-    """
+    """Run SH17 with optional ByteTrack; callers can render shared overlays."""
 
     def __init__(self, model_path=MODELO_EPP, device=None):
         self.model = YOLO(model_path)
@@ -84,7 +49,7 @@ class EppDetector:
 
     def process(self, infer_frame, conf_victim=CONF_VICTIM_DEFAULT,
                 conf_epp=CONF_EPP_DEFAULT, show_all_epp=False, track=True,
-                canvas=None):
+                canvas=None, draw=True):
         """
         infer_frame: frame LIMPIO usado unicamente para inferencia. No debe
             llegar con anotaciones de otros detectores dibujadas encima.
@@ -105,14 +70,11 @@ class EppDetector:
                 device=self.device, verbose=False,
             )
 
-        if not results:
-            return {"victims": [], "n_rescuer": 0, "n_epp": 0}
-
-        result = results[0]
+        result = results[0] if results else None
         names = self.model.names
 
         persons, parts, equip = [], [], []
-        if result.boxes is not None:
+        if result is not None and result.boxes is not None:
             for b in result.boxes:
                 conf = float(b.conf[0])
                 name = names.get(int(b.cls[0]), str(int(b.cls[0])))
@@ -122,39 +84,16 @@ class EppDetector:
                     persons.append((tid, xyxy))
                 elif name in BODYPART and conf >= conf_victim:
                     parts.append((tid, name, xyxy))
-                elif (name in RESCUER_SIGNAL or (show_all_epp and name in EQUIP_OTHER)) and conf >= conf_epp:
-                    equip.append((name, xyxy, conf, name in RESCUER_SIGNAL))
+                elif conf >= conf_epp and (name in PRIMARY_EQUIP or (show_all_epp and name in EQUIP_OTHER)):
+                    equip.append((name, xyxy, conf))
 
-        rescuer_boxes = [xy for (nm, xy, _, strong) in equip if strong]
+        if draw:
+            for tid, box in persons:
+                _label_box(canvas, box, COL_PERSON, f"Persona #{tid}" if tid is not None else "Persona")
+            for name, box, conf in equip:
+                _label_box(canvas, box, COL_EQUIP, f"EPP: {name} {conf:.0%}")
 
-        victims = []
-        n_rescuer = 0
-        for tid, pbox in persons:
-            if any(_inside(_center(rb), pbox) for rb in rescuer_boxes):
-                _label_box(canvas, pbox, COL_RESCUER,
-                           f"RESCATISTA{'' if tid is None else ' #' + str(tid)}")
-                n_rescuer += 1
-            else:
-                _label_box(canvas, pbox, COL_VICTIM,
-                           f"VICTIMA{'' if tid is None else ' #' + str(tid)}")
-                victims.append((tid, pbox, True))
-
-        isolated_parts = []
-        for tid, nm, xy in parts:
-            c = _center(xy)
-            if any(_inside(c, pb) for _, pb in persons):
-                continue
-            nm_es = BODYPART_ES.get(nm, nm)
-            _label_box(canvas, xy, COL_VICTIM,
-                       f"VICTIMA? {nm_es}{'' if tid is None else ' #' + str(tid)}")
-            victims.append((tid, xy, False))
-            isolated_parts.append((tid, nm, xy))
-
-        for nm, xy, conf, _ in equip:
-            _label_box(canvas, xy, COL_EQUIP, f"EPP:{nm} {conf:.2f}")
-
-        return {"victims": victims, "n_rescuer": n_rescuer, "n_epp": len(equip),
-                "bodyparts": isolated_parts}
+        return {"enabled": True, "persons": persons, "bodyparts": parts, "equipment": equip, "n_epp": len(equip)}
 
 
 def _standalone_main():
@@ -179,8 +118,7 @@ def _standalone_main():
             now = time.time()
             fps = 1.0 / max(now - prev_time, 1e-6)
             prev_time = now
-            cv2.putText(frame, f"FPS: {fps:.1f}  Victimas: {len(info['victims'])}  "
-                                f"Rescatistas: {info['n_rescuer']}  EPP: {info['n_epp']}",
+            cv2.putText(frame, f"FPS: {fps:.1f}  Personas: {len(info['persons'])}  EPP: {info['n_epp']}",
                         (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
             cv2.imshow("EPP Detector (standalone)", frame)
             if cv2.waitKey(1) & 0xFF == ord('q'):

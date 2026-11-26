@@ -35,7 +35,7 @@ const MAX_NOTIFICATIONS = 50;
 type EdgeState = {
   alerta: boolean;
   critica: boolean;
-  rubble: boolean;
+  entrapments: ReadonlySet<string>;
   pir: boolean;
   stale: boolean;
 };
@@ -43,7 +43,7 @@ type EdgeState = {
 const initialEdgeState: EdgeState = {
   alerta: false,
   critica: false,
-  rubble: false,
+  entrapments: new Set<string>(),
   pir: false,
   stale: false,
 };
@@ -105,15 +105,13 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       push("caida_critica", "critical", "Persona en el suelo por tiempo prolongado");
     }
     if (frame.fall.hay_alerta && !prev.alerta) {
-      pushPersonDetected(`Persona detectada · ${frame.fall.n_personas} persona(s)`);
+      pushPersonDetected("Posible caída detectada");
     }
-    const rubbleNow = frame.fusion.n_rubble_victims > 0;
-    if (rubbleNow && !prev.rubble) {
-      push(
-        "persona_bajo_escombros",
-        "critical",
-        `${frame.fusion.n_rubble_victims} victima(s) bajo escombros`,
-      );
+    const entrapments = new Set(frame.fusion.possible_entrapment_ids ?? []);
+    for (const trackKey of entrapments) {
+      if (!prev.entrapments.has(trackKey)) {
+        push("posible_atrapamiento", "caution", "Indicio visual compatible con atrapamiento");
+      }
     }
     const pirNow = frame.env.pir_detected ?? false;
     if (pirNow && !prev.pir) {
@@ -127,7 +125,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     edgeState.current = {
       alerta: frame.fall.hay_alerta,
       critica: frame.fall.hay_critica,
-      rubble: rubbleNow,
+      entrapments,
       pir: pirNow,
       stale: staleNow,
     };

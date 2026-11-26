@@ -23,15 +23,12 @@ from backend.services.telemetry_store import TelemetryStore
 def build_enriched_output(result: dict, telemetry_store: TelemetryStore) -> EnrichedFrameOutput:
     detections: list[Detection] = []
 
-    for persona in result["fall"]["personas"]:
-        if persona["estado"] in ("EN EL SUELO", "CAYENDO"):
-            detections.append(Detection(
-                class_="persona_caida", confidence=persona["score"], bbox=list(persona["bbox"]),
-            ))
+    for person in result["people"]:
+        cls = "posible_caida" if person["fall_alert"] else "persona"
+        detections.append(Detection(class_=cls, confidence=None, bbox=list(person["bbox"])))
 
-    for _tid, bbox, confirmable in result["epp"]["victims"]:
-        cls = "victima" if confirmable else "indicio_persona"
-        detections.append(Detection(class_=cls, confidence=None, bbox=list(bbox)))
+    for name, bbox, confidence in result["epp"]["equipment"]:
+        detections.append(Detection(class_=f"epp:{name}", confidence=confidence, bbox=list(bbox)))
 
     for _name, hbox, hconf in result["env"]["hazards"]:
         detections.append(Detection(class_="escombro", confidence=hconf, bbox=list(hbox)))
@@ -61,16 +58,17 @@ def build_enriched_output(result: dict, telemetry_store: TelemetryStore) -> Enri
             n_personas=len(result["fall"]["personas"]),
         ),
         epp=EppInfo(
-            n_victims=len(result["epp"]["victims"]),
-            n_rescuer=result["epp"]["n_rescuer"],
+            n_victims=0,  # Legacy fields; PPE does not establish either role.
+            n_rescuer=0,
             n_epp=result["epp"]["n_epp"],
         ),
         fusion=FusionInfo(
-            n_rubble_victims=len(result["fusion"]["rubble_victims"]),
-            n_fall_rubble=result["fusion"]["n_fall_rubble"],
-            n_risk_zones=result["fusion"]["n_risk_zones"],
-            n_civilians=result["fusion"]["n_civilians"],
-            n_routes=result["fusion"]["n_routes"],
+            n_rubble_victims=0,  # A possible incident is not a confirmed victim.
+            n_fall_rubble=0,
+            n_risk_zones=len(result["env"]["hazards"]),
+            n_civilians=len(result["env"]["civilians"]),
+            n_routes=0,
+            possible_entrapment_ids=result["fusion"]["possible_entrapment_ids"],
         ),
         audio=AudioState(**audio),
         env=EnvState(**env),
