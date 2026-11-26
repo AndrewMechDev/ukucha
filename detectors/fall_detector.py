@@ -50,6 +50,7 @@ IOU_MIN_MATCH = 0.15
 SCORE_SMOOTH_FRAMES = 3
 MAX_FRAMES_SIN_POSE = 5
 MIN_ASPECT_HUMANO = 0.20
+MAX_POSE_GAP_SECONDS = 1.0
 # ──────────────────────────────────────────────
 
 mp_pose = mp.solutions.pose
@@ -78,17 +79,20 @@ COLORES = {
     "EN EL SUELO":   (0, 0, 255),
     "RECUPERANDOSE": (255, 165, 0),
     "PARCIAL":       (200, 200, 0),
+    "POSTURA INDETERMINADA": (170, 170, 170),
 }
 
 
 # ── Utilidades ──
 
 def _vis(landmarks, punto):
-    return landmarks[punto.value].visibility > MIN_VISIBILIDAD
+    landmark = landmarks[punto.value]
+    return landmark.visibility > MIN_VISIBILIDAD and _landmark_en_frame(landmark)
 
 
 def _vis_parcial(landmarks, punto):
-    return landmarks[punto.value].visibility > MIN_VISIBILIDAD_PARCIAL
+    landmark = landmarks[punto.value]
+    return landmark.visibility > MIN_VISIBILIDAD_PARCIAL and _landmark_en_frame(landmark)
 
 
 def _normalizar(valor, bajo, alto):
@@ -162,7 +166,7 @@ def es_plausible_humano(landmarks, wl):
     cadera_3d = _promedio_3d(wl, caderas_vis)
     alto_torso = np.linalg.norm(cadera_3d - hombro_3d)
 
-    if alto_torso < 1e-4:
+    if not np.isfinite(alto_torso) or not np.isfinite(ancho_hombros) or alto_torso < 1e-4:
         return False
 
     ratio = ancho_hombros / alto_torso
@@ -223,6 +227,8 @@ def detectar_sentado(landmarks, world_landmarks):
     hombro_3d = _promedio_3d(wl, hombros_vis)
     cadera_3d = _promedio_3d(wl, caderas_vis)
     torso_vec = cadera_3d - hombro_3d
+    if not np.isfinite(torso_vec).all() or np.linalg.norm(torso_vec) < 1e-6:
+        return False
     angulo = _angulo_3d_vs_vertical(torso_vec)
 
     if angulo > 30:
@@ -230,10 +236,7 @@ def detectar_sentado(landmarks, world_landmarks):
 
     rodillas_vis = [p for p in _KNEE_LM if _vis(landmarks, p)]
     if not rodillas_vis:
-        hombro_y = sum(landmarks[p.value].y for p in hombros_vis) / len(hombros_vis)
-        cadera_y = sum(landmarks[p.value].y for p in caderas_vis) / len(caderas_vis)
-        dist_torso = abs(cadera_y - hombro_y)
-        return dist_torso > 0.3
+        return False
 
     rodilla_3d = _promedio_3d(wl, rodillas_vis)
     caida_pierna = rodilla_3d[1] - cadera_3d[1]
@@ -259,30 +262,20 @@ def calcular_score_caida(landmarks, world_landmarks, w_p, h_p, alto_box, ancho_b
         hombro_3d = _promedio_3d(wl, hombros_vis)
         cadera_3d = _promedio_3d(wl, caderas_vis)
         torso_vec = cadera_3d - hombro_3d
-        angulo_torso_3d = _angulo_3d_vs_vertical(torso_vec)
-        signals['torso3d'] = _normalizar(angulo_torso_3d, 25, 55)
-        weights['torso3d'] = 0.35
+        if np.isfinite(torso_vec).all() and np.linalg.norm(torso_vec) >= 1e-6:
+            angulo_torso_3d = _angulo_3d_vs_vertical(torso_vec)
+            signals['torso3d'] = _normalizar(angulo_torso_3d, 25, 55)
+            weights['torso3d'] = 0.35
 
     ratio_pierna = None
     rodillas_vis = [p for p in _KNEE_LM if _vis(landmarks, p)]
-    if rodillas_vis and caderas_vis:
+    if rodillas_vis and angulo_torso_3d is not None:
         rodilla_3d = _promedio_3d(wl, rodillas_vis)
-        cadera_3d_leg = _promedio_3d(wl, caderas_vis)
-        if hombros_vis:
-            hombro_3d_leg = _promedio_3d(wl, hombros_vis)
-            torso_h = abs(cadera_3d_leg[1] - hombro_3d_leg[1])
-        else:
-            torso_h = 0.4
-        caida_pierna = rodilla_3d[1] - cadera_3d_leg[1]
-        ratio_pierna = caida_pierna / max(torso_h, 0.01)
-
-        if ratio_pierna > 0.7:
-            signals['piernas'] = 0.0
-        elif ratio_pierna < 0.15:
-            signals['piernas'] = 1.0
-        else:
-            signals['piernas'] = 1.0 - (ratio_pierna - 0.15) / (0.7 - 0.15)
-        weights['piernas'] = 0.25
+        if np.isfinite(rodilla_3d).all():
+            torso_h = abs(cadera_3d[1] - hombro_3d[1])
+            ratio_pierna = (rodilla_3d[1] - cadera_3d[1]) / max(torso_h, 0.01)
+            signals['piernas'] = 1.0 - _normalizar(ratio_pierna, 0.15, 0.7)
+            weights['piernas'] = 0.25
 
     visibles = [
         p for p in _ALL_BODY_LM
@@ -308,7 +301,7 @@ def calcular_score_caida(landmarks, world_landmarks, w_p, h_p, alto_box, ancho_b
     angulo_cuerpo_2d = None
     nariz = landmarks[LM.NOSE.value]
     tobillos_vis = [p for p in _ANKLE_LM if _vis(landmarks, p)]
-    if nariz.visibility > MIN_VISIBILIDAD and tobillos_vis:
+    if _vis(landmarks, LM.NOSE) and tobillos_vis:
         coords_tobillos = [
             (landmarks[p.value].x * w_p, landmarks[p.value].y * h_p)
             for p in tobillos_vis
@@ -318,9 +311,10 @@ def calcular_score_caida(landmarks, world_landmarks, w_p, h_p, alto_box, ancho_b
             sum(c[1] for c in coords_tobillos) / len(coords_tobillos),
         )
         cabeza = (nariz.x * w_p, nariz.y * h_p)
-        angulo_cuerpo_2d = _angulo_2d(tobillo_centro, cabeza)
-        signals['cuerpo2d'] = _normalizar(angulo_cuerpo_2d, 30, 60)
-        weights['cuerpo2d'] = 0.15
+        if math.dist(tobillo_centro, cabeza) >= 1.0:
+            angulo_cuerpo_2d = _angulo_2d(tobillo_centro, cabeza)
+            signals['cuerpo2d'] = _normalizar(angulo_cuerpo_2d, 30, 60)
+            weights['cuerpo2d'] = 0.15
 
     aspect = alto_box / max(ancho_box, 1)
     if aspect >= 1.3:
@@ -331,15 +325,12 @@ def calcular_score_caida(landmarks, world_landmarks, w_p, h_p, alto_box, ancho_b
         signals['bbox'] = (1.3 - aspect) / (1.3 - 0.5)
     weights['bbox'] = 0.10
 
-    if not weights:
-        return 0.0, {'torso3d': None, 'piernas': None, 'compact': None,
-                      'cuerpo2d': None, 'aspect': aspect, 'score': 0.0,
-                      'modo': modo_visibilidad}
-
+    # A box or compact pose alone cannot distinguish cropping from a fall.
+    observable = angulo_torso_3d is not None or angulo_cuerpo_2d is not None
     total_peso = sum(weights.values())
-    score = sum(signals[k] * weights[k] for k in signals) / total_peso
-
-    sentado = detectar_sentado(landmarks, world_landmarks)
+    score = (sum(signals[k] * weights[k] for k in signals) / total_peso
+             if max(signals.get('torso3d', 0.0), signals.get('cuerpo2d', 0.0)) > 0 else 0.0)
+    sentado = angulo_torso_3d is not None and detectar_sentado(landmarks, world_landmarks)
 
     debug = {
         'torso3d': angulo_torso_3d,
@@ -351,6 +342,7 @@ def calcular_score_caida(landmarks, world_landmarks, w_p, h_p, alto_box, ancho_b
         'modo': modo_visibilidad,
         'n_signals': len(signals),
         'sentado': sentado,
+        'observable': observable,
     }
     return score, debug
 
@@ -362,15 +354,23 @@ class PersonState:
 
     def __init__(self, bbox):
         self.bbox = bbox
+        self.reset_posture()
+
+    def reset_posture(self):
+        """Drop fall history when posture is no longer observable."""
         self.scores_raw = deque(maxlen=SCORE_SMOOTH_FRAMES)
         self.estados = deque(maxlen=FRAMES_CONFIRMAR)
         self.score_smooth = 0.0
         self.score_prev = 0.0
-        self.estado_actual = "DE PIE"
+        self.estado_actual = "POSTURA INDETERMINADA"
         self.tiempo_en_suelo = 0.0
         self.ts_ultimo_suelo = None
+        self.last_observed_at = None
 
     def update(self, bbox, score_raw, now, sentado_geometrico=False):
+        if self.last_observed_at is not None and now - self.last_observed_at > MAX_POSE_GAP_SECONDS:
+            self.reset_posture()
+        self.last_observed_at = now
         self.bbox = bbox
         self.scores_raw.append(score_raw)
 
@@ -401,6 +401,8 @@ class PersonState:
         prev = self.estado_actual
 
         if delta > DELTA_CAYENDO and prev in ("DE PIE", "SENTADO"):
+            self.ts_ultimo_suelo = None
+            self.tiempo_en_suelo = 0.0
             return "CAYENDO"
 
         if estado_base in ("EN EL SUELO", "SENTADO"):
@@ -413,6 +415,9 @@ class PersonState:
                 if self.ts_ultimo_suelo is None:
                     self.ts_ultimo_suelo = now
                 self.tiempo_en_suelo = now - self.ts_ultimo_suelo
+            else:
+                self.ts_ultimo_suelo = None
+                self.tiempo_en_suelo = 0.0
             return estado_base
 
         if estado_base == "DE PIE":
@@ -423,6 +428,9 @@ class PersonState:
                     self.tiempo_en_suelo = 0.0
                     return "DE PIE"
                 return "RECUPERANDOSE"
+            self.ts_ultimo_suelo = None
+            self.tiempo_en_suelo = 0.0
+        elif estado_base == "CAYENDO":
             self.ts_ultimo_suelo = None
             self.tiempo_en_suelo = 0.0
 
@@ -530,7 +538,8 @@ class FallDetector:
     def close(self):
         self.pose.close()
 
-    def process(self, infer_frame, now, mostrar_landmarks=True, device=None, canvas=None):
+    def process(self, infer_frame, now, mostrar_landmarks=True, device=None, canvas=None,
+                draw_people=True):
         """
         infer_frame: frame LIMPIO usado unicamente para inferencia (YOLO +
             MediaPipe Pose). Nunca debe llegar con anotaciones de otros
@@ -574,53 +583,65 @@ class FallDetector:
         personas_info = []
 
         for ci, pid in matched.items():
-            x1, y1, x2, y2 = current_boxes[ci]
+            box = current_boxes[ci]
+            x1, y1, x2, y2 = box
             ancho_box = x2 - x1
             alto_box = y2 - y1
+            ps = self.tracker.get_state(pid)
+
+            def mark_unobservable(mode='insuficiente', head=None, show=True):
+                ps.reset_posture()
+                if not show:
+                    return
+                personas_info.append({
+                    "pid": pid, "bbox": box, "estado": ps.estado_actual,
+                    "score": None, "modo": mode, "head": head, "fall_alert": False,
+                })
+                if draw_people:
+                    color = COLORES[ps.estado_actual]
+                    cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 1)
+                    cv2.putText(canvas, ps.estado_actual, (x1, max(15, y1 - 5)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
 
             aspect_bbox = alto_box / max(ancho_box, 1)
             if aspect_bbox < MIN_ASPECT_HUMANO:
                 self.tracker.marcar_sin_pose(pid)
-                continue
-
-            if self.tracker.es_objeto(pid):
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (80, 80, 80), 1)
+                mark_unobservable(show=False)
                 continue
 
             y1c, y2c = max(0, y1), min(infer_frame.shape[0], y2)
             x1c, x2c = max(0, x1), min(infer_frame.shape[1], x2)
             persona = infer_frame[y1c:y2c, x1c:x2c]
             if persona.size == 0:
+                mark_unobservable(show=False)
                 continue
 
             persona_rgb = cv2.cvtColor(persona, cv2.COLOR_BGR2RGB)
             try:
                 pose_result = self.pose.process(persona_rgb)
             except Exception:
+                mark_unobservable()
                 continue
 
             if not pose_result.pose_landmarks:
                 self.tracker.marcar_sin_pose(pid)
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (128, 128, 128), 1)
+                mark_unobservable(show=not self.tracker.es_objeto(pid))
                 continue
 
             self.tracker.marcar_con_pose(pid)
 
             lm = pose_result.pose_landmarks.landmark
+            nose = lm[LM.NOSE.value]
+            head = (x1c + nose.x * (x2c - x1c), y1c + nose.y * (y2c - y1c)) if _vis(lm, LM.NOSE) else None
             modo = evaluar_visibilidad(lm, alto_box, ancho_box,
                                        infer_frame.shape[0], infer_frame.shape[1])
 
-            if modo == 'muy_cerca':
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (100, 100, 255), 2)
-                cv2.putText(canvas, "MUY CERCA - alejarse", (x1 + 5, y1 + 25),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (100, 100, 255), 2)
-                continue
-
-            if modo == 'insuficiente':
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (128, 128, 128), 1)
+            if modo != 'completo':
+                mark_unobservable(modo, head)
                 continue
 
             if not pose_result.pose_world_landmarks:
+                mark_unobservable(head=head)
                 continue
 
             wl = pose_result.pose_world_landmarks.landmark
@@ -629,9 +650,7 @@ class FallDetector:
                 # Geometria anatomicamente imposible: casi siempre YOLO
                 # confundio un objeto (silla+manta, ropa colgada) con una
                 # persona. Se descarta sin marcar estado ni disparar alerta.
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (128, 128, 128), 1)
-                cv2.putText(canvas, "objeto? no-humano", (x1 + 5, y1 + 20),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (128, 128, 128), 1)
+                mark_unobservable(show=False)
                 continue
 
             h_p, w_p = persona.shape[:2]
@@ -641,25 +660,24 @@ class FallDetector:
                     lm, wl, w_p, h_p, alto_box, ancho_box, modo_visibilidad=modo
                 )
             except (IndexError, AttributeError):
+                mark_unobservable(head=head)
                 continue
 
-            ps = self.tracker.get_state(pid)
+            if (not dbg['observable'] or
+                    (score < UMBRAL_SCORE_CAYENDO and not dbg['sentado']
+                     and dbg['piernas'] is None and dbg['cuerpo2d'] is None)):
+                mark_unobservable(modo, head)
+                continue
+
             sentado_geo = dbg.get('sentado', False)
             estado = ps.update(current_boxes[ci], score, now,
                                sentado_geometrico=sentado_geo)
             score_display = ps.score_smooth
 
-            if modo == 'parcial':
-                color = COLORES["PARCIAL"]
-                estado_display = f"~{estado}"
-            else:
-                color = COLORES.get(estado, (200, 200, 200))
-                estado_display = estado
-
-            if ps.caida_confirmada and modo == 'completo':
-                hay_alerta = True
-            if ps.alerta_critica and modo == 'completo':
-                hay_critica = True
+            fall_alert = ps.caida_confirmada
+            critical = ps.alerta_critica and fall_alert
+            hay_alerta |= fall_alert
+            hay_critica |= critical
 
             if mostrar_landmarks:
                 # canvas[y1c:y2c, x1c:x2c] es una vista (no copia) sobre canvas:
@@ -670,25 +688,16 @@ class FallDetector:
                     canvas_crop, pose_result.pose_landmarks, mp_pose.POSE_CONNECTIONS
                 )
 
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
-
-            t3 = f"{dbg['torso3d']:.0f}" if dbg['torso3d'] is not None else "-"
-            cm = f"{dbg['compact']:.1f}" if dbg['compact'] is not None else "-"
-            ns = dbg.get('n_signals', 0)
-            label = f"{estado_display} T:{t3} C:{cm} S:{score_display:.0%} [{ns}s]"
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)
-            cv2.rectangle(canvas, (x1, y1 - th - 10), (x1 + tw, y1), color, -1)
-            cv2.putText(canvas, label, (x1, y1 - 5),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
-
-            if ps.alerta_critica and modo == 'completo':
-                secs = f"{ps.tiempo_en_suelo:.0f}s"
-                cv2.putText(canvas, secs, (x1, y2 + 20),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            if draw_people:
+                color = COLORES.get(estado, (200, 200, 200))
+                cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+                label = f"Persona #{pid} | {estado}"
+                cv2.putText(canvas, label, (x1, max(15, y1 - 5)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
             personas_info.append({
                 "pid": pid, "bbox": current_boxes[ci], "estado": estado,
-                "score": score_display, "modo": modo,
+                "score": score_display, "modo": modo, "head": head, "fall_alert": fall_alert,
             })
 
         return {
