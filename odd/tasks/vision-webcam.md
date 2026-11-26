@@ -18,7 +18,11 @@ Local work-unit commits; no PR slicing or publication (exception-ok). Preserve c
 V1/V2: delegated direct, multi-file behavior and schema compatibility; preserve worktree edits. No runnable RED/GREEN now by user instruction. Include focused test cases or document them for later. Work-unit commits and static diff evidence to be recorded. V3 requires separate authorized execution.
 
 ## Progress
-V1 and V2 are implemented in source and await functional validation. The posture work can be committed independently; overlay, webcam, and backend/frontend contract changes form a second unit. Prior audit verified model hashes; no weights changed.
+V1 and V2 are implemented in local work-unit commits and await functional validation. Prior audit verified model hashes; no weights changed.
+
+- `d212086`: observable posture guard and temporal reset.
+- `a8f1288`: person and PPE overlays, incident signals, and backend/frontend wiring.
+- Parent readback: committed `git diff --check 23d135c HEAD` passed. Local assessment reported medium risk; native review remains off (`disabled/unmanaged`), with no approval claimed.
 
 - A partial, missing or geometrically unreliable pose does not keep fall-history state. Helmet, person and incident observations are independent. Positive helmet association requires an unambiguous head match; an unmatched helmet stays an equipment observation.
 - The fall detector supplies person IDs when enabled; PPE tracking supplies them only in PPE-only mode. Display smoothing is per ID and never feeds classification or forces a missing box to stay visible.
