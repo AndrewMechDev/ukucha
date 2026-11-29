@@ -1,5 +1,7 @@
 """Shared presentation and conservative incident signals for webcam and JPEG input."""
 
+from math import ceil, floor
+
 import cv2
 import numpy as np
 
@@ -34,6 +36,79 @@ def empty_environment():
     return {"hazards": [], "civilians": [], "rescue_teams": [], "blocked": [], "accesses": [], "n_env": 0}
 
 
+def _head_anchors(person, bodyparts):
+    if person["head"] is not None:
+        return [person["head"]]
+    x1, y1, x2, y2 = person["bbox"]
+    top = (x1, y1, x2, y1 + 0.35 * (y2 - y1))
+    return [_center(box) for _, name, box in bodyparts
+            if name in {"head", "face"} and _inside(_center(box), top)]
+
+
+def _helmet_near_head(box, anchors):
+    hx, hy = _center(box)
+    width, height = box[2] - box[0], box[3] - box[1]
+    return width > 0 and height > 0 and any(
+        abs(x - hx) <= 0.55 * width and -0.25 * height <= y - hy <= 1.2 * height
+        for x, y in anchors
+    )
+
+
+def helmet_associations(people, ppe):
+    """Map accepted helmet observation indices to unambiguous person indices."""
+    anchors = [_head_anchors(person, ppe["bodyparts"]) for person in people]
+    associations = {}
+    for index, (name, box, _) in enumerate(ppe["equipment"]):
+        if name == "helmet":
+            matches = [i for i, points in enumerate(anchors) if _helmet_near_head(box, points)]
+            if len(matches) == 1:
+                associations[index] = matches[0]
+    return associations
+
+
+def retry_helmet(frame, people, ppe, detector, confidence):
+    """Return None if skipped, or whether one current-frame retry recovered a helmet."""
+    if len(people) != 1 or len(ppe["persons"]) > 1 or any(
+        name == "helmet" for name, _, _ in ppe["equipment"]
+    ):
+        return None
+    person = people[0]
+    parts = ppe["bodyparts"]
+    anchors = _head_anchors(person, parts)
+    if len(anchors) > 1:
+        anchors = _head_anchors(person, [part for part in parts if part[1] == "head"])
+    if len(anchors) != 1:
+        return None
+
+    h, w = frame.shape[:2]
+    hx, hy = anchors[0]
+    if not (0 <= hx < w and 0 <= hy < h and _inside((hx, hy), person["bbox"])):
+        return None
+    x1, y1, x2, y2 = person["bbox"]
+    width, height = x2 - x1, y2 - y1
+    half_width = min(max(32, 0.40 * width), 0.35 * w)
+    above = min(max(32, 0.42 * height), 0.45 * h)
+    below = min(max(16, 0.15 * height), 0.20 * h)
+    left, right = max(0, floor(hx - half_width)), min(w, ceil(hx + half_width))
+    top, bottom = max(0, floor(hy - above)), min(h, ceil(hy + below))
+    if right - left < 32 or bottom - top < 32:
+        return None
+
+    candidates = []
+    for name, (cx1, cy1, cx2, cy2), score in detector.predict_helmets(
+        frame[top:bottom, left:right], confidence,
+    ):
+        box = (max(left, cx1 + left), max(top, cy1 + top),
+               min(right, cx2 + left), min(bottom, cy2 + top))
+        if name == "helmet" and score >= confidence and _helmet_near_head(box, anchors):
+            candidates.append((name, box, score))
+    if not candidates:
+        return False
+    ppe["equipment"].append(max(candidates, key=lambda candidate: candidate[2]))
+    ppe["n_epp"] = len(ppe["equipment"])
+    return True
+
+
 class PersonOverlay:
     """Use one detector's IDs per mode, smoothing only the rendered rectangle."""
 
@@ -51,25 +126,8 @@ class PersonOverlay:
         ]
 
     def draw(self, canvas, people, ppe):
-        heads = [box for _, name, box in ppe["bodyparts"] if name in {"head", "face"}]
-        associated_helmets = set()
-        for name, box, _ in ppe["equipment"]:
-            if name != "helmet":
-                continue
-            hx, hy = _center(box)
-            width, height = box[2] - box[0], box[3] - box[1]
-            matches = []
-            for index, person in enumerate(people):
-                x1, y1, x2, y2 = person["bbox"]
-                top = (x1, y1, x2, y1 + 0.35 * (y2 - y1))
-                anchors = [person["head"]] if person["head"] is not None else [
-                    _center(head) for head in heads if _inside(_center(head), top)
-                ]
-                if any(abs(x - hx) <= 0.55 * width and -0.25 * height <= y - hy <= 1.2 * height
-                       for x, y in anchors):
-                    matches.append(index)
-            if len(matches) == 1:
-                associated_helmets.add(matches[0])
+        helmet_matches = helmet_associations(people, ppe)
+        associated_helmets = set(helmet_matches.values())
 
         active_boxes = {}
         for index, person in enumerate(people):
@@ -94,6 +152,7 @@ class PersonOverlay:
         for name, box, confidence in ppe["equipment"]:
             label = "Casco" if name == "helmet" else f"EPP: {name}"
             _label_box(canvas, box, COL_EQUIP, f"{label} {confidence:.0%}")
+        return helmet_matches
 
 
 def _rubble_mask(result, shape, confidence):

@@ -4,6 +4,8 @@ import argparse
 import queue
 import threading
 import time
+from collections import deque
+from math import ceil
 from pathlib import Path
 
 import cv2
@@ -12,10 +14,50 @@ import requests
 from detectors.fall_detector import FallDetector
 from detectors.epp_detector import EppDetector, CONF_VICTIM_DEFAULT, CONF_EPP_DEFAULT
 from detectors.rescue_detector import RescueDetector, CONF_ENV_DEFAULT
-from detectors.vision_overlay import PersonOverlay, RescueObservations, empty_ppe
+from detectors.vision_overlay import PersonOverlay, RescueObservations, empty_ppe, retry_helmet
 
 COL_BLOCKED = (0, 0, 180)
 COL_POSSIBLE_ENTRAPMENT = (180, 60, 160)
+HELMET_RETRY_EVERY = 3
+
+
+class WebcamProfile:
+    """Keep the latest 600 processed frames after warm-up; never retain images or IDs."""
+
+    STAGES = ("Persona+pose", "EPP cuadro", "Reintento casco (solo intentos)",
+              "Rescate", "Fusion+dibujo", "Procesamiento total")
+
+    def __init__(self):
+        self._frames = deque(maxlen=600)
+        self._warmup = 10
+
+    def record(self, milliseconds, full_helmets, final_helmets, matches, people, retry):
+        if self._warmup:
+            self._warmup -= 1
+            return
+        self._frames.append((milliseconds, full_helmets, final_helmets, matches, people, retry))
+
+    def print_summary(self):
+        print(f"\nPerfil local: {len(self._frames)} cuadros (sin los primeros 10).")
+        if not self._frames:
+            return
+        print("Latencia de procesamiento; no incluye espera de captura ni despliegue de pantalla.")
+        for index, name in enumerate(self.STAGES):
+            samples = sorted(row[0][index] for row in self._frames if row[0][index] is not None)
+            if samples:
+                p50 = samples[ceil(0.50 * len(samples)) - 1]
+                p95 = samples[ceil(0.95 * len(samples)) - 1]
+                print(f"  {name}: p50={p50:.1f} ms p95={p95:.1f} ms (n={len(samples)})")
+        if self._frames[0][1] is None:
+            return
+        rows = [row for row in self._frames if row[4] > 0]
+        print(f"Cuadros con personas: {len(rows)} (observaciones, no exactitud):")
+        print(f"  Sin caja de casco en cuadro completo: {sum(not row[1] for row in rows)}")
+        print(f"  Sin caja aceptada al final: {sum(not row[2] for row in rows)}")
+        print(f"  Con caja, sin asociar a alguien: {sum(row[2] > 0 and row[3] == 0 for row in rows)}")
+        print(f"  Con casco asociado: {sum(row[3] > 0 for row in rows)}")
+        print(f"Reintentos: {sum(row[5] is not None for row in self._frames)}; "
+              f"cascos recuperados: {sum(row[5] is True for row in self._frames)}")
 
 
 class ServerNotifier:
@@ -138,6 +180,9 @@ def main():
     parser.add_argument("--route-frac", type=float, default=0.35,
                         help="opcion anterior sin efecto; no se infieren rutas de rescate")
     parser.add_argument("--show-all-epp", action="store_true")
+    parser.add_argument("--profile", action="store_true", help="mostrar resumen local de latencia y EPP al salir")
+    parser.add_argument("--helmet-roi", action="store_true",
+                        help="reintento experimental de casco en la region de la cabeza")
     parser.add_argument("--no-fall", action="store_true", help="desactivar capa de caidas")
     parser.add_argument("--no-epp", action="store_true", help="desactivar capa de EPP")
     parser.add_argument("--no-rescue", action="store_true", help="desactivar capa de entorno/escombros")
@@ -145,6 +190,8 @@ def main():
                         help="URL base de server.py (ej: http://localhost:8000) para enviar "
                              "eventos de deteccion. Si se omite, no se envia nada (default).")
     args = parser.parse_args()
+    if args.helmet_roi and args.no_epp:
+        parser.error("--helmet-roi requiere EPP activo")
 
     args.conf_person = max(0.0, min(1.0, args.conf_person))
     args.conf_epp = max(0.0, min(1.0, args.conf_epp))
@@ -178,7 +225,15 @@ def main():
 
     fall_detector = None if args.no_fall else FallDetector(device=device)
     epp_detector = None if args.no_epp else EppDetector(device=device)
+    # ByteTrack registers persistent predictor callbacks; keep crop predictions isolated.
+    helmet_detector = EppDetector(device=device) if args.helmet_roi else None
     rescue_detector = None if args.no_rescue else RescueDetector(device=device)
+    profile = WebcamProfile() if args.profile else None
+    if profile and epp_detector is not None:
+        classes = epp_detector.equipment_classes(args.show_all_epp)
+        print(f"Clases EPP habilitadas: {', '.join(sorted(classes)) or 'ninguna'}")
+    if helmet_detector is not None:
+        print(f"Reintento de casco habilitado: hasta un recorte cada {HELMET_RETRY_EVERY} cuadros.")
 
     cam = WebcamStream(src=args.cam)
     if not cam.running:
@@ -208,6 +263,7 @@ def main():
             frame_idx += 1
             h = frame.shape[0]
             now = time.monotonic()
+            frame_start = time.perf_counter() if profile else 0.0
 
             # Copia LIMPIA del frame de camara: se usa SOLO para inferencia en
             # los 3 modelos. 'frame' es el canvas que acumula las anotaciones
@@ -221,6 +277,7 @@ def main():
             hay_alerta_caida = False
             hay_critica_caida = False
             fall_persons = None
+            fall_start = time.perf_counter() if profile else 0.0
             if fall_detector is not None:
                 info_fall = fall_detector.process(
                     infer_frame, now, mostrar_landmarks=False, device=device,
@@ -230,6 +287,7 @@ def main():
                 hay_critica_caida = info_fall["hay_critica"]
                 fall_persons = info_fall["personas"]
 
+            rescue_start = time.perf_counter() if profile else 0.0
             fresh = rescue_detector is not None and (frame_idx - 1) % args.env_every == 0
             result = None
             blocked = []
@@ -238,16 +296,28 @@ def main():
                 blocked = rescue_detector.extract_hazards(result, conf_env=args.conf_env)["blocked"]
 
             ppe = empty_ppe()
+            epp_start = time.perf_counter() if profile else 0.0
             if epp_detector is not None:
                 ppe = epp_detector.process(
                     infer_frame, conf_victim=args.conf_person, conf_epp=args.conf_epp,
                     show_all_epp=args.show_all_epp, draw=False,
                 )
+            epp_end = time.perf_counter() if profile else 0.0
             people = overlay.people(fall_persons, ppe)
+            full_helmets = (sum(name == "helmet" for name, _, _ in ppe["equipment"])
+                            if profile and epp_detector is not None else None)
+            retry = None
+            retry_elapsed = None
+            if helmet_detector is not None and frame_idx % HELMET_RETRY_EVERY == 0:
+                retry_start = time.perf_counter() if profile else 0.0
+                retry = retry_helmet(infer_frame, people, ppe, helmet_detector, args.conf_epp)
+                if profile and retry is not None:
+                    retry_elapsed = (time.perf_counter() - retry_start) * 1000
+            overlay_start = time.perf_counter() if profile else 0.0
             entrapment_ids = set(rescue_observations.update(
                 frame, now, people, ppe, result, fresh, args.conf_env,
             ))
-            overlay.draw(frame, people, ppe)
+            matches = overlay.draw(frame, people, ppe)
             if blocked:
                 draw_blocked_access(frame, blocked)
 
@@ -290,6 +360,18 @@ def main():
             cv2.putText(frame, "UKUCHA | 'q' salir", (10, h - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
+            if profile:
+                end = time.perf_counter()
+                profile.record((
+                    (rescue_start - fall_start) * 1000 if fall_detector is not None else None,
+                    (epp_end - epp_start) * 1000 if epp_detector is not None else None,
+                    retry_elapsed,
+                    (epp_start - rescue_start) * 1000 if fresh else None,
+                    (end - overlay_start) * 1000,
+                    (end - frame_start) * 1000,
+                ), full_helmets, sum(name == "helmet" for name, _, _ in ppe["equipment"]),
+                    len(matches), len(people), retry)
+
             cv2.imshow(window_name, frame)
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
@@ -297,6 +379,8 @@ def main():
     except KeyboardInterrupt:
         print("\nInterrumpido manualmente.")
     finally:
+        if profile:
+            profile.print_summary()
         print("Liberando recursos...")
         cam.stop()
         if fall_detector is not None:

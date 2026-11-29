@@ -45,3 +45,25 @@ Before tuning, record repeatable results for:
 - Observable fall: check that posture confidence and temporal transitions still allow the fall alert, with or without PPE, and that interrupted capture does not accumulate ground time.
 - One visible person rectangle and stable ID; no stale box after exit. Compare track changes, duplicate boxes and visual jitter against the baseline.
 - Local labeled rescue clips: normal proximity, lone helmet, camera cuts and older masks must not trigger; visible human and fresh mask-boundary evidence should support a **possible** alert regardless of PPE, never a confirmed victim. Compare false alarms, misses and latency by scene. Replay infrastructure and mining-domain calibration remain pending.
+
+## EPP follow-up
+
+- [ ] V4: Diagnose intermittent helmet observations and add local baseline profiling plus an opt-in, bounded helmet-region retry. Route: delegated direct; CLI, detector and deterministic regressions. No live camera, checkpoint execution, uploads, installs, or PR/push in this turn. Keep the current default and weights as reference. Verify deterministic behavior with stubs only if runnable, otherwise record the blocker; webcam efficacy remains pending.
+- Acceptance: baseline and candidate are independently selectable; profile distinguishes no accepted helmet from unassociated helmet and reports per-stage latency; helmet retry never bypasses configured acceptance or invents PPE; other observed PPE classes retain neutral labels, with no compliance claim.
+- Evidence: supplied annotated screenshots show helmet boxes at 62% and 56%, but no box in three other screenshots. These are examples, not a measured recall rate. SH17 field notes report helmets, earmuffs, gloves and reflective vests as successful examples and ambiguity on specialized mining PPE.
+- Delivery: one local work-unit, forecast 200–350 authored lines (guideline, not hard cap); current branch local-only.
+
+### Compare the EPP baseline with the crop retry
+
+Run each command separately under the same framing, lighting, EPP and duration. Press `q` to print the summary; neither command uses a server or rescue inference.
+
+```powershell
+.\.venv\Scripts\python.exe .\ukucha_detector.py --cam 0 --no-rescue --profile --show-all-epp
+.\.venv\Scripts\python.exe .\ukucha_detector.py --cam 0 --no-rescue --profile --show-all-epp --helmet-roi
+```
+
+The profile lists the enabled PPE classes present in the checkpoint and reports p50/p95 processing time and helmet counts from up to the last 600 processed frames, excluding the first ten. Counts separate full-frame misses, final misses, and detected-but-unassociated helmets; they are not accuracy metrics without ground truth. The summary excludes capture wait and display time and does not retain images or person IDs.
+
+The opt-in retry uses the same weights in a separate predictor to avoid mutating the full-frame ByteTrack state. It can run once every third frame, only when no full-frame helmet was accepted and a single person's visible head can define a crop. The returned box must pass the same threshold and head association; positives are not reused in later frames. The trade-off is a second EPP model in RAM/VRAM and extra latency on retry frames.
+
+Implemented and verified with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_webcam_ppe.py -v`: initial RED from the missing helper import, final GREEN with six synthetic tests. Scoped `git diff --check` passed. No real weights were loaded, and no camera or real model inference was used. Recorded raw replay, recall/false-positive measurement, and YOLO26/ONNX experiments remain pending. If the retry helps, also compare a handheld helmet, no helmet, two people, and distant PPE before changing defaults.

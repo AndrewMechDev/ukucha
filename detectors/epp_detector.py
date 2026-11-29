@@ -9,7 +9,7 @@ MODELO_EPP = str(Path(__file__).resolve().parents[1] / "models" / "epp_yolo8m.pt
 PERSON_CLASS = "person"
 BODYPART = {"head", "face", "hands", "foot"}
 PRIMARY_EQUIP = {"helmet", "safety-vest", "safety-suit", "medical-suit"}
-EQUIP_OTHER = {"gloves", "face-mask", "face-guard", "glasses", "shoes", "ear-mufs", "tool"}
+EQUIP_OTHER = {"gloves", "face-mask", "face-guard", "glasses", "shoes", "ear-mufs"}
 
 COL_PERSON = (230, 180, 40)
 COL_EQUIP = (0, 165, 255)
@@ -47,6 +47,26 @@ class EppDetector:
             self.model.to(device)
         self.device = device
 
+    def equipment_classes(self, show_all_epp=False):
+        enabled = PRIMARY_EQUIP | EQUIP_OTHER if show_all_epp else PRIMARY_EQUIP
+        return enabled.intersection(self.model.names.values())
+
+    def predict_helmets(self, crop, confidence):
+        """Use a dedicated, untracked instance for crop-relative detections."""
+        names = self.model.names
+        helmet_ids = [class_id for class_id, name in names.items() if name == "helmet"]
+        if not helmet_ids:
+            return []
+        results = self.model.predict(crop, classes=helmet_ids, conf=confidence,
+                                     device=self.device, verbose=False)
+        if not results or results[0].boxes is None:
+            return []
+        return [
+            ("helmet", tuple(map(float, box.xyxy[0])), float(box.conf[0]))
+            for box in results[0].boxes
+            if int(box.cls[0]) in helmet_ids and float(box.conf[0]) >= confidence
+        ]
+
     def process(self, infer_frame, conf_victim=CONF_VICTIM_DEFAULT,
                 conf_epp=CONF_EPP_DEFAULT, show_all_epp=False, track=True,
                 canvas=None, draw=True):
@@ -72,6 +92,7 @@ class EppDetector:
 
         result = results[0] if results else None
         names = self.model.names
+        enabled_equipment = PRIMARY_EQUIP | EQUIP_OTHER if show_all_epp else PRIMARY_EQUIP
 
         persons, parts, equip = [], [], []
         if result is not None and result.boxes is not None:
@@ -84,7 +105,7 @@ class EppDetector:
                     persons.append((tid, xyxy))
                 elif name in BODYPART and conf >= conf_victim:
                     parts.append((tid, name, xyxy))
-                elif conf >= conf_epp and (name in PRIMARY_EQUIP or (show_all_epp and name in EQUIP_OTHER)):
+                elif conf >= conf_epp and name in enabled_equipment:
                     equip.append((name, xyxy, conf))
 
         if draw:
