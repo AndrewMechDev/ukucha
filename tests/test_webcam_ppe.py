@@ -144,6 +144,12 @@ class HelmetTests(unittest.TestCase):
         profile.record(stage_times, 1, 1, 0, 1, None, ["helmet"])
         profile.record((5., 7., 3., None, 1., 17.), 0, 1, 1, 1, True,
                        ["helmet", "glasses", "glasses"])
+        metrics = profile.summary()
+        self.assertEqual(metrics["processed_frames"], 13)
+        self.assertEqual(metrics["warmup_frames_skipped"], 10)
+        self.assertEqual(metrics["stages"]["total"], {"count": 3, "p50_ms": 14., "p95_ms": 17.})
+        self.assertEqual(metrics["ppe"]["helmet_and_glasses_frames"], 1)
+        self.assertEqual(metrics["ppe"]["accepted_boxes_by_class"], {"helmet": 2, "glasses": 2})
         out = io.StringIO()
         with redirect_stdout(out):
             profile.print_summary()

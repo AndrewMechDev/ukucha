@@ -1,12 +1,15 @@
-"""Local webcam entry point for person, PPE and possible incident observations."""
+"""Local webcam and clip replay for person, PPE and possible incident observations."""
 
 import argparse
+import json
+import os
 import queue
+import re
 import threading
 import time
 from collections import Counter, deque
-from math import ceil
-from pathlib import Path
+from math import ceil, isfinite
+from pathlib import Path, PureWindowsPath
 
 import cv2
 import requests
@@ -24,48 +27,79 @@ HELMET_RETRY_EVERY = 3
 class WebcamProfile:
     """Keep the latest 600 processed frames after warm-up; never retain images or IDs."""
 
+    WARMUP_FRAMES = 10
+    WINDOW_FRAMES = 600
+    STAGE_KEYS = ("person_pose", "full_frame_ppe", "helmet_retry", "rescue", "fusion_draw", "total")
     STAGES = ("Persona+pose", "EPP cuadro", "Reintento casco (solo intentos)",
               "Rescate", "Fusion+dibujo", "Procesamiento total")
 
     def __init__(self):
-        self._frames = deque(maxlen=600)
-        self._warmup = 10
+        self._frames = deque(maxlen=self.WINDOW_FRAMES)
+        self._processed = 0
 
     def record(self, milliseconds, full_helmets, final_helmets, matches, people, retry, equipment_names=()):
-        if self._warmup:
-            self._warmup -= 1
+        self._processed += 1
+        if self._processed <= self.WARMUP_FRAMES:
             return
         self._frames.append((milliseconds, full_helmets, final_helmets, matches, people, retry,
                              Counter(equipment_names)))
 
+    def summary(self):
+        stages = {}
+        for index, key in enumerate(self.STAGE_KEYS):
+            samples = sorted(row[0][index] for row in self._frames if row[0][index] is not None)
+            count = len(samples)
+            stages[key] = {"count": count,
+                           "p50_ms": samples[ceil(0.50 * count) - 1] if count else None,
+                           "p95_ms": samples[ceil(0.95 * count) - 1] if count else None}
+        warmup = min(self.WARMUP_FRAMES, self._processed)
+        ppe_rows = [row for row in self._frames if row[1] is not None]
+        rows = [row for row in ppe_rows if row[4] > 0]
+        totals = Counter()
+        for row in ppe_rows:
+            totals.update(row[6])
+        return {
+            "processed_frames": self._processed,
+            "sampled_frames": len(self._frames),
+            "warmup_frames_skipped": warmup,
+            "window_limit_frames": self.WINDOW_FRAMES,
+            "window_truncated": self._processed - warmup > len(self._frames),
+            "stages": stages,
+            "ppe": {
+                "frames_with_people": len(rows),
+                "no_full_frame_helmet": sum(not row[1] for row in rows),
+                "no_accepted_helmet": sum(not row[2] for row in rows),
+                "unassociated_helmet": sum(row[2] > 0 and row[3] == 0 for row in rows),
+                "associated_helmet": sum(row[3] > 0 for row in rows),
+                "retry_attempts": sum(row[5] is not None for row in ppe_rows),
+                "retried_helmets": sum(row[5] is True for row in ppe_rows),
+                "helmet_and_glasses_frames": sum('helmet' in row[6] and 'glasses' in row[6] for row in ppe_rows),
+                "accepted_boxes_by_class": dict(sorted(totals.items())),
+            } if ppe_rows else None,
+        }
+
     def print_summary(self):
-        print(f"\nPerfil local: {len(self._frames)} cuadros (sin los primeros 10).")
-        if not self._frames:
+        summary = self.summary()
+        print(f"\nPerfil local: {summary['sampled_frames']} cuadros (sin los primeros {self.WARMUP_FRAMES}).")
+        if not summary["sampled_frames"]:
             return
         print("Latencia de procesamiento; no incluye espera de captura ni despliegue de pantalla.")
-        for index, name in enumerate(self.STAGES):
-            samples = sorted(row[0][index] for row in self._frames if row[0][index] is not None)
-            if samples:
-                p50 = samples[ceil(0.50 * len(samples)) - 1]
-                p95 = samples[ceil(0.95 * len(samples)) - 1]
-                print(f"  {name}: p50={p50:.1f} ms p95={p95:.1f} ms (n={len(samples)})")
-        if self._frames[0][1] is None:
+        for key, name in zip(self.STAGE_KEYS, self.STAGES):
+            stats = summary["stages"][key]
+            if stats["count"]:
+                print(f"  {name}: p50={stats['p50_ms']:.1f} ms p95={stats['p95_ms']:.1f} ms (n={stats['count']})")
+        ppe = summary["ppe"]
+        if ppe is None:
             return
-        rows = [row for row in self._frames if row[4] > 0]
-        print(f"Cuadros con personas: {len(rows)} (observaciones, no exactitud):")
-        print(f"  Sin caja de casco en cuadro completo: {sum(not row[1] for row in rows)}")
-        print(f"  Sin caja aceptada al final: {sum(not row[2] for row in rows)}")
-        print(f"  Con caja, sin asociar a alguien: {sum(row[2] > 0 and row[3] == 0 for row in rows)}")
-        print(f"  Con casco asociado: {sum(row[3] > 0 for row in rows)}")
-        print(f"Reintentos: {sum(row[5] is not None for row in self._frames)}; "
-              f"cascos recuperados: {sum(row[5] is True for row in self._frames)}")
-        print("Cuadros con casco y lentes simultaneos: "
-              f"{sum('helmet' in row[6] and 'glasses' in row[6] for row in self._frames)}")
-        totals = Counter()
-        for row in self._frames:
-            totals.update(row[6])
+        print(f"Cuadros con personas: {ppe['frames_with_people']} (observaciones, no exactitud):")
+        print(f"  Sin caja de casco en cuadro completo: {ppe['no_full_frame_helmet']}")
+        print(f"  Sin caja aceptada al final: {ppe['no_accepted_helmet']}")
+        print(f"  Con caja, sin asociar a alguien: {ppe['unassociated_helmet']}")
+        print(f"  Con casco asociado: {ppe['associated_helmet']}")
+        print(f"Reintentos: {ppe['retry_attempts']}; cascos recuperados: {ppe['retried_helmets']}")
+        print(f"Cuadros con casco y lentes simultaneos: {ppe['helmet_and_glasses_frames']}")
         print("Cajas aceptadas por clase (no objetos unicos): "
-              + (", ".join(f"{name}={count}" for name, count in sorted(totals.items())) or "ninguna"))
+              + (", ".join(f"{name}={count}" for name, count in ppe["accepted_boxes_by_class"].items()) or "ninguna"))
 
 
 class ServerNotifier:
@@ -150,6 +184,75 @@ class WebcamStream:
         self.cap.release()
 
 
+class ReplayError(ValueError):
+    """The file could not supply a usable clip or media timeline."""
+
+
+class VideoReplay:
+    """Decode a local clip synchronously, maintaining time in the source domain."""
+
+    def __init__(self, path):
+        # Keep the decoder on local files, even if a container is a playlist.
+        ffmpeg_options = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+        previous = os.environ.get(ffmpeg_options)
+        os.environ[ffmpeg_options] = "protocol_whitelist;file"
+        try:
+            self.cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
+        finally:
+            if previous is None:
+                os.environ.pop(ffmpeg_options, None)
+            else:
+                os.environ[ffmpeg_options] = previous
+        try:
+            if not self.cap.isOpened():
+                raise ReplayError("No se pudo abrir el video local.")
+            fps = self.cap.get(cv2.CAP_PROP_FPS)
+            self.fps = fps if isfinite(fps) and 0.1 <= fps <= 1000 else None
+        except Exception:
+            self.stop()
+            raise
+        self.timestamp = None
+        self.fallback_frames = 0
+
+    def read(self):
+        ret, frame = self.cap.read()
+        if not ret or frame is None:
+            return False, None
+        position = self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if isfinite(position) and position >= 0 and (self.timestamp is None or position > self.timestamp):
+            self.timestamp = position
+        elif self.timestamp is None:
+            # The first frame can start at zero even if the decoder omits its timestamp.
+            self.timestamp = 0.0
+            self.fallback_frames += 1
+        elif self.fps is not None:
+            self.timestamp += 1 / self.fps
+            self.fallback_frames += 1
+        else:
+            raise ReplayError("El video no informa tiempos crecientes ni FPS nominales validos.")
+        return True, frame
+
+    def stop(self):
+        self.cap.release()
+
+
+def local_file_path(raw, *, output=False):
+    """Reject network paths, stream URLs, device names and alternate data streams."""
+    windows = PureWindowsPath(raw)
+    if (not raw or raw.replace("\\", "/").startswith("//")
+            or ":" in re.sub(r"\A[A-Za-z]:[\\/]", "", raw, count=1)
+            or any(PureWindowsPath(part.rstrip(" .")).is_reserved() for part in windows.parts)
+            or any(char in raw for char in '\x00<>|?*"')):
+        raise ValueError("Solo se permiten rutas de archivos locales.")
+    candidate = Path(raw)
+    if output and candidate.is_symlink():
+        raise ValueError("--profile-json requiere una ruta de salida que no sea un enlace")
+    path = candidate.resolve()
+    if str(path).replace("\\", "/").startswith("//"):
+        raise ValueError("Solo se permiten rutas de archivos locales.")
+    return path
+
+
 def pick_device():
     try:
         import torch
@@ -181,9 +284,13 @@ def use_legacy_ppe_tracker(*, fall_enabled, rescue_enabled, force=False):
     return force or not fall_enabled or rescue_enabled
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cam", type=int, default=0)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--cam", type=int, default=0)
+    source.add_argument("--video", metavar="PATH", help="reproducir un archivo local cuadro por cuadro")
+    parser.add_argument("--headless", action="store_true", help="reproducir video sin abrir una ventana")
+    parser.add_argument("--profile-json", metavar="PATH", help="guardar el perfil de video en un JSON local nuevo")
     parser.add_argument("--conf-person", "--conf-victim", dest="conf_person", type=float,
                         default=CONF_VICTIM_DEFAULT, help="umbral para personas y partes corporales")
     parser.add_argument("--conf-epp", type=float, default=CONF_EPP_DEFAULT)
@@ -205,7 +312,24 @@ def main():
     parser.add_argument("--server-url", type=str, default=None,
                         help="URL base de server.py (ej: http://localhost:8000) para enviar "
                              "eventos de deteccion. Si se omite, no se envia nada (default).")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.video is not None:
+        if args.server_url is not None:
+            parser.error("--video no permite enviar eventos con --server-url")
+        try:
+            args.video = local_file_path(args.video)
+            if not args.video.is_file():
+                raise ValueError("--video requiere un archivo local existente")
+            if args.profile_json is not None:
+                args.profile_json = local_file_path(args.profile_json, output=True)
+                if args.profile_json.suffix.lower() != ".json" or not args.profile_json.parent.is_dir():
+                    raise ValueError("--profile-json requiere un archivo .json en una carpeta existente")
+                if args.profile_json.exists():
+                    raise ValueError("--profile-json no sobrescribe archivos existentes")
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
+    elif args.headless or args.profile_json is not None:
+        parser.error("--headless y --profile-json requieren --video")
     if args.helmet_roi and args.no_epp:
         parser.error("--helmet-roi requiere EPP activo")
     if (args.track_epp or args.legacy_ppe_track) and args.no_epp:
@@ -215,6 +339,11 @@ def main():
     args.conf_epp = max(0.0, min(1.0, args.conf_epp))
     args.conf_env = max(0.0, min(1.0, args.conf_env))
     args.env_every = max(1, args.env_every)
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
 
     if args.no_fall and args.no_epp and args.no_rescue:
         print("ADVERTENCIA: todos los detectores estan desactivados "
@@ -235,10 +364,12 @@ def main():
         if not (models_dir / fname).exists():
             print(f"ERROR: no se encontro models/{fname} (requerido por {desc}).")
             print(f"  Colocar el archivo en: {models_dir / fname}")
+            if args.video is not None:
+                raise SystemExit(1)
             return
 
-    notifier = ServerNotifier(args.server_url)
-    if notifier.enabled:
+    notifier = None if args.video is not None else ServerNotifier(args.server_url)
+    if notifier and notifier.enabled:
         print(f"Eventos de deteccion -> {notifier.url}")
 
     fall_detector = None if args.no_fall else FallDetector(device=device)
@@ -249,7 +380,7 @@ def main():
     ppe_track = use_legacy_ppe_tracker(fall_enabled=fall_detector is not None,
                                       rescue_enabled=rescue_detector is not None,
                                       force=args.legacy_ppe_track)
-    profile = WebcamProfile() if args.profile else None
+    profile = WebcamProfile() if args.profile or args.profile_json else None
     if profile and epp_detector is not None:
         classes = epp_detector.equipment_classes(args.show_all_epp)
         print(f"Clases EPP habilitadas: {', '.join(sorted(classes)) or 'ninguna'}")
@@ -257,14 +388,20 @@ def main():
     if helmet_detector is not None:
         print(f"Reintento de casco habilitado: hasta un recorte cada {HELMET_RETRY_EVERY} cuadros.")
 
-    cam = WebcamStream(src=args.cam)
-    if not cam.running:
+    replay = args.video is not None
+    try:
+        cam = VideoReplay(args.video) if replay else WebcamStream(src=args.cam)
+    except ReplayError as exc:
+        if fall_detector is not None:
+            fall_detector.close()
+        raise SystemExit(str(exc)) from exc
+    if not replay and not cam.running:
+        cam.stop()
+        if fall_detector is not None:
+            fall_detector.close()
         return
 
     window_name = "UKUCHA - Deteccion Integral (caidas + EPP + rescate)"
-    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(window_name, 1280, 720)
-
     prev_time = time.time()
     frame_idx = 0
     overlay = PersonOverlay(track_epp=args.track_epp)
@@ -273,18 +410,28 @@ def main():
     prev_critica_caida = False
     prev_entrapment_ids = set()
 
-    print("\nListo. Presiona 'q' para salir.")
-
+    status = "stopped"
     try:
+        if args.headless:
+            print("\nProcesando el video local sin ventana.")
+        else:
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(window_name, 1280, 720)
+            print("\nListo. Presiona 'q' para salir.")
         while True:
             ret, frame = cam.read()
             if not ret or frame is None:
+                if replay:
+                    if not frame_idx:
+                        raise ReplayError("No se pudo decodificar ningun cuadro del video.")
+                    status = "eof"
+                    break
                 if cv2.waitKey(10) & 0xFF == ord('q'):
                     break
                 continue
             frame_idx += 1
             h = frame.shape[0]
-            now = time.monotonic()
+            now = cam.timestamp if replay else time.monotonic()
             frame_start = time.perf_counter() if profile else 0.0
 
             # Copia LIMPIA del frame de camara: se usa SOLO para inferencia en
@@ -345,17 +492,18 @@ def main():
 
             # Notificar al server SOLO en transiciones (borde de subida), no
             # cada frame — evita spam si el estado se mantiene por segundos
-            if hay_critica_caida and not prev_critica_caida:
-                notifier.send({"tipo": "caida_critica",
-                               "detalle": "persona en el suelo por tiempo prolongado"})
-            elif hay_alerta_caida and not prev_alerta_caida:
-                notifier.send({"tipo": "caida_detectada"})
-            prev_alerta_caida, prev_critica_caida = hay_alerta_caida, hay_critica_caida
+            if notifier is not None:
+                if hay_critica_caida and not prev_critica_caida:
+                    notifier.send({"tipo": "caida_critica",
+                                   "detalle": "persona en el suelo por tiempo prolongado"})
+                elif hay_alerta_caida and not prev_alerta_caida:
+                    notifier.send({"tipo": "caida_detectada"})
+                prev_alerta_caida, prev_critica_caida = hay_alerta_caida, hay_critica_caida
 
-            for incident_id in sorted(entrapment_ids - prev_entrapment_ids):
-                notifier.send({"tipo": "posible_atrapamiento", "incident_id": incident_id,
-                               "detalle": "Indicio visual compatible con atrapamiento"})
-            prev_entrapment_ids = entrapment_ids
+                for incident_id in sorted(entrapment_ids - prev_entrapment_ids):
+                    notifier.send({"tipo": "posible_atrapamiento", "incident_id": incident_id,
+                                   "detalle": "Indicio visual compatible con atrapamiento"})
+                prev_entrapment_ids = entrapment_ids
 
             now_wall = time.time()
             fps = 1.0 / max(now_wall - prev_time, 1e-6)
@@ -394,21 +542,49 @@ def main():
                 ), full_helmets, sum(name == "helmet" for name, _, _ in ppe["equipment"]),
                     len(matches), len(people), retry, (name for name, _, _ in ppe["equipment"]))
 
-            cv2.imshow(window_name, frame)
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
+            if not args.headless:
+                cv2.imshow(window_name, frame)
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
 
     except KeyboardInterrupt:
         print("\nInterrumpido manualmente.")
+        status = "interrupted"
+    except ReplayError as exc:
+        raise SystemExit(str(exc)) from exc
     finally:
-        if profile:
-            profile.print_summary()
         print("Liberando recursos...")
         cam.stop()
         if fall_detector is not None:
             fall_detector.close()
-        cv2.destroyAllWindows()
+        if not args.headless:
+            cv2.destroyAllWindows()
         print("Finalizado.")
+
+    if profile:
+        profile.print_summary()
+    if args.profile_json is not None:
+        report = {
+            "schema_version": 1,
+            "status": status,
+            "source": "video",
+            "timing": {"nominal_fps": cam.fps, "fallback_frames": cam.fallback_frames},
+            "config": {
+                "device": "cuda:0" if device == 0 else device,
+                "fall": not args.no_fall, "ppe": not args.no_epp, "rescue": not args.no_rescue,
+                "ppe_source": ("bytetrack" if ppe_track else "direct") if not args.no_epp else None,
+                "track_epp": args.track_epp, "show_all_epp": args.show_all_epp,
+                "helmet_roi": args.helmet_roi, "conf_person": args.conf_person,
+                "conf_epp": args.conf_epp, "conf_env": args.conf_env, "env_every": args.env_every,
+            },
+            **profile.summary(),
+        }
+        try:
+            with args.profile_json.open("x", encoding="utf-8") as handle:
+                json.dump(report, handle, indent=2, allow_nan=False)
+                handle.write("\n")
+        except OSError as exc:
+            raise SystemExit(f"No se pudo guardar el perfil JSON: {exc}") from exc
 
 
 if __name__ == "__main__":

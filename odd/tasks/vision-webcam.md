@@ -95,3 +95,26 @@ The fall detector still tracks person IDs; rescue and PPE-only modes retain lega
 Implementation present; acceptance on real webcam remains pending. Stub-only regression: `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_webcam_ppe.py -v` observed RED from missing ID tracker and GREEN with nine tests. Scoped `git diff --check` passed. No hardware, actual inference, checkpoints or network used.
 
 V5 implementation: `9b6b1e9`. Parent reran all nine stub tests successfully. Local assessment: medium; native review off. Live comparison remains pending.
+
+## Repeatable clip baseline
+
+- [ ] V6: Replay a local video sequentially through the webcam pipeline and export aggregate benchmark metrics for the legacy PPE route, current route, and optional helmet retry. Route: delegated direct across CLI, profile, regression tests and this document.
+- Acceptance: each variation reads the same decoded frames in the same order, timestamps follow the clip rather than processing speed, and headless runs do not open webcam/windows or send live events. The report contains comparable stage timings and PPE counts, not photos or IDs. No weights, thresholds or model versions change. Runtime performance and recall remain unverified until tested with a clean labeled clip.
+- Verification: deterministic synthetic tests with fake video and detector boundaries; no real user clips, webcam, or weights. Static diff check. Local-only work-unit commit; no PR or push. Forecast 220–365 authored lines (advisory).
+
+### Compare three runs on one local file
+
+Record a short, unannotated clip (for example, `clip-epp.mp4`) and keep it local. Include helmet and glasses together, a handheld helmet, and an interval without a helmet. Use the same input in all three runs from the repository root:
+
+```powershell
+$common = @('--video', '.\clip-epp.mp4', '--headless', '--no-rescue', '--show-all-epp')
+.\.venv\Scripts\python.exe .\ukucha_detector.py @common --legacy-ppe-track --profile-json .\epp-legacy.json
+.\.venv\Scripts\python.exe .\ukucha_detector.py @common --profile-json .\epp-direct.json
+.\.venv\Scripts\python.exe .\ukucha_detector.py @common --helmet-roi --profile-json .\epp-roi.json
+```
+
+Check `status`, `processed_frames`, and `sampled_frames` agree before comparing. Reports count accepted boxes by class, simultaneous helmet/glasses, no accepted helmet, association, and retry outcomes. Compare `stages.total.p95_ms` alongside those observations. Timings cover processing and drawing, not decoding, waiting for capture, or displaying a window. Record which frames actually have each item before inferring accuracy. These counts alone are not recall.
+
+Replay does not open a camera or send events. The decoder reads sequentially, uses increasing media timestamps, and falls back to nominal FPS for non-increasing or missing timestamps. It stops with an error if neither gives a usable timeline; check `timing.fallback_frames` when comparing. A decoder read failure after the first frame is treated as EOF; if the clip may be damaged, check the decoded count against the expected length. Headless mode still runs the drawing code so timing includes that work. JSON omits filenames, images and IDs, excludes the first ten frames, and samples up to the last 600. Use short runs or check `window_truncated`; choose new report paths when repeating the experiment.
+
+Verification: `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_*.py' -v` passed 15 tests after the expected initial RED. A separate synthetic 14-frame, 25 FPS MJPEG file decoded to EOF with 4 sampled frames and all detectors disabled. Scoped `git diff --check` passed. No user video, checkpoint inference or camera was used. Real PPE performance, recall, and YOLO26 comparison remain pending. Rollback scope: CLI/profile, replay tests, profile assertions, and this V6 section.
