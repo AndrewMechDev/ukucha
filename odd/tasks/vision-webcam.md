@@ -93,3 +93,5 @@ Compare simultaneous helmet/lens frames, accepted boxes by class, and p95 proces
 The fall detector still tracks person IDs; rescue and PPE-only modes retain legacy ByteTrack where its person or body-part IDs are used. `--track-epp` adds transient same-class overlap IDs (`E1`, `E2`, …), retaining a match for up to 450 ms without drawing any absent observation. IDs can change after occlusion or abrupt movement. The crop retry remains optional and compatible with multiple equipment classes.
 
 Implementation present; acceptance on real webcam remains pending. Stub-only regression: `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_webcam_ppe.py -v` observed RED from missing ID tracker and GREEN with nine tests. Scoped `git diff --check` passed. No hardware, actual inference, checkpoints or network used.
+
+V5 implementation: `9b6b1e9`. Parent reran all nine stub tests successfully. Local assessment: medium; native review off. Live comparison remains pending.
