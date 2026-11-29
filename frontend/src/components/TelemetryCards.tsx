@@ -131,27 +131,31 @@ export function LocationMetricCard({
   longitude,
   valid,
   zone,
+  simulated = false,
   size = "regular",
 }: {
   latitude: number | null;
   longitude: number | null;
   valid: boolean;
   zone: string;
+  simulated?: boolean;
   size?: CardSize;
 }) {
   return (
     <article className={`telemetry-card location-metric-card telemetry-card--${size}`}>
       <header>
         <span className="telemetry-card__label">POSICIÓN</span>
-        <span className={`telemetry-card__tag${valid ? " is-safe" : " is-offline"}`}>{valid ? "FIX VÁLIDO" : "SIN FIX"}</span>
+        <span className={`telemetry-card__tag${simulated ? "" : valid ? " is-safe" : " is-offline"}`}>
+          {simulated ? "GPS SIMULADO" : valid ? "FIX VÁLIDO" : "SIN FIX"}
+        </span>
       </header>
-      <div className="location-map-preview" aria-label={valid ? `Posición estimada en ${zone}` : "Posición GPS no disponible"}>
+      <div className="location-map-preview" aria-label={simulated ? "Posición ilustrativa" : valid ? `Posición estimada en ${zone}` : "Posición GPS no disponible"}>
         <svg viewBox="0 0 240 128" preserveAspectRatio="none" aria-hidden="true">
           <path className="map-road map-road--one" d="M-10 106 C35 78 42 26 94 18 S168 65 250 28" />
           <path className="map-road map-road--two" d="M36 -10 C72 38 116 54 112 138" />
           <path className="map-route-preview" d="M28 104 C62 91 69 57 101 62 S143 88 185 43" />
         </svg>
-        {valid && <img className="location-map-preview__pin" src={mousePositionImage} alt={`Ubicación de ${zone}`} />}
+        {valid && <img className="location-map-preview__pin" src={mousePositionImage} alt={simulated ? "Marcador simulado" : `Ubicación de ${zone}`} />}
         <span className="location-map-preview__zone">{zone}</span>
       </div>
       <footer className="location-metric-card__coords">

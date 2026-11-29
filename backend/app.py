@@ -8,8 +8,8 @@ via FastAPI (WebSocket + REST).
 Config por variable de entorno (todas opcionales; sin ninguna, el backend
 arranca en modo desarrollo completo: mocks de sensor + camara + sin
 persistencia real):
-    UKUCHA_USE_MOCK=1           usar MockTransport + MockCameraFeed en vez
-                                 del hardware real
+    UKUCHA_USE_MOCK=1           use MockTransport and synthetic JPEGs; no
+                                hardware, vision inference or persistence
     UKUCHA_TELEMETRY_PORT=5002  puerto UDP donde el ESP32-S3 envia telemetria
     UKUCHA_CONTROL_PORT=4210    puerto UDP donde el ESP32-S3 escucha comandos
     UKUCHA_CAM_URL=http://192.168.4.1/  URL del stream MJPEG del ESP32-CAM
@@ -19,12 +19,9 @@ persistencia real):
         (loguea lo que se hubiera guardado, no persiste nada, el resto del
         backend funciona identico -- ver env.example para copiar a .env)
 
-NOTA: `app = create_app()` corre a nivel de modulo (carga los 3 modelos
-YOLO + MediaPipe + warm-up de CUDA como efecto secundario de importar este
-archivo), necesario para que `uvicorn backend.app:app` encuentre el objeto
-ASGI. Pensado para un solo proceso/worker (una GPU) -- NO usar
-`uvicorn --workers N>1` con este archivo: cada worker duplicaria los 3
-modelos en VRAM.
+`app = create_app()` is evaluated on import for Uvicorn. Only hardware mode
+loads and warms the three vision models; use one worker in that mode to
+avoid duplicating their VRAM usage.
 """
 from __future__ import annotations
 
@@ -92,6 +89,8 @@ _TELEMETRY_LOG_EVERY = 10
 
 
 def _build_persistence_backend() -> PersistenceBackend:
+    if USE_MOCK:
+        return NullPersistenceAdapter()
     url = os.environ.get("SUPABASE_URL")
     key = os.environ.get("SUPABASE_KEY")
     if not url or not key:
@@ -142,9 +141,17 @@ async def _broadcast_loop(app: FastAPI) -> None:
 
 
 def create_app() -> FastAPI:
-    telemetry_store = TelemetryStore()
-    detection_service = DetectionService(env_every=ENV_EVERY)
-    _warmup(detection_service)
+    telemetry_source = "simulated" if USE_MOCK else "hardware"
+    telemetry_store = TelemetryStore(source=telemetry_source)
+    detection_service = DetectionService(
+        device="cpu" if USE_MOCK else None,
+        env_every=ENV_EVERY,
+        enable_fall=not USE_MOCK,
+        enable_epp=not USE_MOCK,
+        enable_rescue=not USE_MOCK,
+    )
+    if not USE_MOCK:
+        _warmup(detection_service)
 
     persistence_backend = _build_persistence_backend()
     persistence_worker = PersistenceWorker(persistence_backend)
@@ -258,7 +265,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", "telemetry_source": telemetry_source}
 
     app.include_router(stream_router)
     app.include_router(commands_router)

@@ -61,6 +61,11 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!frame) return;
+    if (frame.env.source === "simulated") {
+      // Demo telemetry never produces notifications presented as hardware alerts.
+      edgeState.current = initialEdgeState;
+      return;
+    }
 
     const push = (tipo: string, severity: NotificationSeverity, description: string) => {
       idCounter.current += 1;
@@ -113,7 +118,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         push("posible_atrapamiento", "caution", "Indicio visual compatible con atrapamiento");
       }
     }
-    const pirNow = frame.env.pir_detected ?? false;
+    const pirNow = !frame.env.stale && frame.env.pir_detected === true;
     if (pirNow && !prev.pir) {
       push("movimiento_detectado", "caution", "Movimiento detectado por el sensor PIR");
     }

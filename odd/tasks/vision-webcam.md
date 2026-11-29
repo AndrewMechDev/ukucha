@@ -141,3 +141,28 @@ $common = @('--video', '.\clip-epp.mp4', '--headless', '--no-rescue', '--show-al
 Keep the clip, device, and settings fixed for the comparison. Reports now store each enabled checkpoint's basename and SHA-256 plus installed Python, Ultralytics, PyTorch, and MediaPipe versions; hashing is outside the timed stages. EPP and rescue checkpoint selection, posture, and thresholds are unchanged. No absolute paths, video filename, or images are written to the report.
 
 V7 source verified: expected RED before implementation (selector and provenance missing), then 20 synthetic tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_*.py' -v`. Scoped `git diff --check` passed. No real checkpoint, video, camera, dependency install or runtime calibration was used. Rollback scope: local CLI model selection, replay provenance, associated tests and this V7 section.
+
+V7 implementation: `ec05457`. The parent independently reran all 20 tests. Actual model calibration remains pending.
+
+### Run the simulated dashboard without hardware
+
+Run the backend from the repository root:
+
+```powershell
+$env:UKUCHA_USE_MOCK = "1"
+$env:CORS_ORIGINS = "http://127.0.0.1:5173"
+.\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell, from the repository root:
+
+```powershell
+cd frontend
+$env:VITE_API_URL = "http://127.0.0.1:8000/api"
+$env:VITE_WS_URL = "ws://127.0.0.1:8000"
+npm.cmd run dev -- --host 127.0.0.1 --strictPort
+```
+
+Open `http://127.0.0.1:5173/unit/ukucha-01` for the dashboard or `http://127.0.0.1:5173/unit/ukucha-01/sensors` for detailed readings. Both show **Datos simulados**. The source is also visible as `env.source` in the stream and `telemetry_source` in `/health`. The backend emits sensor variations over the existing WebSocket, uses a synthetic JPEG feed, and skips hardware connections, model inference, and Supabase persistence. The sample GPS coordinates are not a real fix, PIR motion is not a hardware alert, and both gas values are raw illustrative ADC counts, not calibrated ppm.
+
+V8 verification: the three focused tests initially failed against the old mock/provenance/startup behavior, then passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_simulated_telemetry.py' -v`. All 23 local tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_*.py' -v`. The in-process WebSocket used synthetic JPEGs and guarded the real constructors; on Windows the test loop required local loopback for its asyncio socketpair. Existing frontend dependencies built successfully with `npm.cmd run build`. No browser walkthrough, actual sensor, camera or model inference was exercised. Rollback scope: mock transport, API source metadata and startup separation, matching dashboard/sensor labels, mock tests and this V8 section.

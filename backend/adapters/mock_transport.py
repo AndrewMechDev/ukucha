@@ -14,6 +14,7 @@ y backend/adapters/mock_camera.py para su equivalente simulado).
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import random
 import threading
@@ -29,7 +30,9 @@ class MockTransport:
     """Implementa el Protocol Transport generando trafico sintetico en un hilo aparte."""
 
     def __init__(self, seed: Optional[int] = None):
-        self._rng = random.Random(seed)
+        rng = random.Random(42 if seed is None else seed)
+        self._phase = rng.uniform(0.0, math.tau)
+        self._sample_index = 0
         self._queue: "queue.Queue[bytes]" = queue.Queue()
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -72,17 +75,29 @@ class MockTransport:
     # -- generacion de trafico sintetico --------------------------------
 
     def _emit_telemetry(self) -> None:
-        vol_l = round(self._rng.uniform(0, 15), 1)
-        vol_r = round(self._rng.uniform(0, 15), 1)
-        lat = -16.4090 + self._rng.uniform(-0.001, 0.001)
-        lon = -71.5375 + self._rng.uniform(-0.001, 0.001)
-        temp = round(self._rng.uniform(18, 28), 2)
-        press = round(self._rng.uniform(1008, 1015), 2)
-        hum = round(self._rng.uniform(30, 60), 2)
-        # Mismo formato que el firmware real: M:mq7,mq136 (gas, ADC crudo),
-        # P:pir (HC-SR501, 0/1) -- se simulan en 0 por simplicidad, el mock
-        # no necesita variar estos valores para probar el resto del pipeline.
-        line = f"A:{vol_l},{vol_r}|M:0.0,0.0|P:0|G:{lat:.6f},{lon:.6f}|C:{temp},{press},{hum}\n"
+        elapsed = self._sample_index * _TELEMETRY_INTERVAL_S
+        self._sample_index += 1
+
+        # One motion window drives both the digital PIR and correlated audio.
+        motion_time = (elapsed + self._phase) % 14
+        motion = math.sin(math.pi * motion_time / 3) if motion_time < 3 else 0.0
+        pir = int(motion > 0.0)
+        vol_l = 8 + 2 * math.sin(elapsed * 1.25) + 17 * motion
+        vol_r = 9 + 2 * math.sin(elapsed * 1.25 + 0.4) + 14 * motion
+
+        # Raw illustrative ADC counts, not gas concentration or safety limits.
+        drift = math.sin(elapsed * 0.15 + self._phase)
+        mq7 = round(840 + 70 * drift)
+        mq136 = round(520 + 45 * math.sin(elapsed * 0.15 + self._phase + 0.6))
+        heading = elapsed * 0.045 + self._phase
+        lat = -16.4090 + 0.00018 * math.sin(heading)
+        lon = -71.5375 + 0.00018 * math.cos(heading)
+        warmth = math.sin(elapsed * 0.08 + self._phase)
+        temp = 22 + 1.8 * warmth
+        press = 785 + 1.3 * math.cos(elapsed * 0.045 + self._phase)
+        hum = 48 - 6 * warmth
+        line = (f"A:{vol_l:.1f},{vol_r:.1f}|M:{mq7},{mq136}|P:{pir}|"
+                f"G:{lat:.6f},{lon:.6f}|C:{temp:.2f},{press:.2f},{hum:.2f}\n")
         self._queue.put(line.encode("utf-8"))
 
     def _feed_loop(self) -> None:

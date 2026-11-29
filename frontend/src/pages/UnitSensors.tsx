@@ -22,7 +22,9 @@ export default function UnitSensors() {
   const navigate = useNavigate();
   const { unitId = "ukucha-01" } = useParams();
   const unit = units[unitId.toLowerCase()] ?? { name: unitId, zone: "Zona desconocida" };
-  const { data: frame } = useUnitStream();
+  const { data: frame, status } = useUnitStream();
+  const simulated = frame?.env.source === "simulated";
+  const pir = status === "online" && frame && !frame.env.stale ? frame.env.pir_detected : null;
 
   return (
     <section className="sensor-page">
@@ -31,7 +33,9 @@ export default function UnitSensors() {
           <button className="sensor-page__back" type="button" onClick={() => navigate("/")} aria-label="Volver a Flota">← Flota</button>
           <p className="eyebrow">DATOS DE LA UNIDAD</p>
           <h1>{unit.name} <span>· {unit.zone}</span></h1>
-          <p>Lecturas completas y estado de todos los sensores.</p>
+          {simulated
+            ? <p><strong>Datos simulados.</strong> Valores de demostración, sin sensores conectados.</p>
+            : <p>Lecturas completas y estado de los sensores.</p>}
         </div>
         <button className="sensor-page__camera-button" type="button" onClick={() => navigate(`/unit/${unitId}`)}>
           <span className="material-symbols-rounded">videocam</span>
@@ -48,6 +52,7 @@ export default function UnitSensors() {
           longitude={frame?.env.gps?.lon ?? null}
           valid={Boolean(frame?.env.gps?.lat && frame?.env.gps?.lon)}
           zone={unit.zone}
+          simulated={simulated}
         />
         <article className="telemetry-card sensor-data-card">
           <span className="telemetry-card__label">GAS MQ7 (CO)</span>
@@ -61,8 +66,10 @@ export default function UnitSensors() {
         </article>
         <article className="telemetry-card sensor-data-card">
           <span className="telemetry-card__label">PRESENCIA (PIR)</span>
-          <strong>{frame?.env.pir_detected ? "Detectado" : "Sin detección"}</strong>
-          <b className={frame?.env.pir_detected ? "sensor-warning" : ""}>{frame?.env.pir_detected ? "Movimiento activo" : "Normal"}</b>
+          <strong>{pir == null ? "N/D" : pir ? "Detectado" : "Sin detección"}</strong>
+          <b className={pir && !simulated ? "sensor-warning" : ""}>
+            {pir == null ? "Sin lectura vigente" : simulated ? "Estado simulado" : pir ? "Movimiento activo" : "Sin movimiento"}
+          </b>
         </article>
       </div>
     </section>

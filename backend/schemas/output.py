@@ -15,11 +15,13 @@ que si existe en el firmware real.
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.schemas.uplink import ClimateReading, GasLevels, GpsFix
+
+TelemetrySource = Literal["hardware", "simulated", "unknown"]
 
 
 class Detection(BaseModel):
@@ -63,6 +65,7 @@ class EnvState(BaseModel):
     pir_detected: Optional[bool] = None  # HC-SR501, ver schemas/uplink.py
     climate: Optional[ClimateReading] = None
     stale: bool
+    source: TelemetrySource = "unknown"
 
 
 class EnrichedFrameOutput(BaseModel):

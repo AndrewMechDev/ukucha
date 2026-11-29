@@ -50,12 +50,15 @@ export type ClimateReading = {
   humidity_pct: number | null;
 };
 
+export type TelemetrySource = "hardware" | "simulated" | "unknown";
+
 export type EnvState = {
   gps: GpsFix | null;
   gas: GasLevels | null;
   pir_detected: boolean | null;
   climate: ClimateReading | null;
   stale: boolean;
+  source?: TelemetrySource;
 };
 
 export type EnrichedFrameOutput = {

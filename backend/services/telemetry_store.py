@@ -16,14 +16,17 @@ import threading
 import time
 from typing import Optional
 
+from backend.schemas.output import TelemetrySource
 from backend.schemas.uplink import TelemetryPacket
 
 _DEFAULT_STALE_AFTER_S = 5.0
 
 
 class TelemetryStore:
-    def __init__(self, stale_after_s: float = _DEFAULT_STALE_AFTER_S):
+    def __init__(self, stale_after_s: float = _DEFAULT_STALE_AFTER_S, *,
+                 source: TelemetrySource = "unknown"):
         self._stale_after_s = stale_after_s
+        self._source = source
         self._lock = threading.Lock()
         self._packet: Optional[TelemetryPacket] = None
         self._received_at: Optional[float] = None
@@ -42,13 +45,15 @@ class TelemetryStore:
     def get_env(self) -> dict:
         packet, stale = self._snapshot()
         if packet is None:
-            return {"gps": None, "gas": None, "pir_detected": None, "climate": None, "stale": True}
+            return {"gps": None, "gas": None, "pir_detected": None, "climate": None,
+                    "stale": True, "source": self._source}
         return {
             "gps": packet.gps,
             "gas": packet.gas,
             "pir_detected": packet.pir_detected,
             "climate": packet.climate,
             "stale": stale,
+            "source": self._source,
         }
 
     def _snapshot(self) -> tuple[Optional[TelemetryPacket], bool]:

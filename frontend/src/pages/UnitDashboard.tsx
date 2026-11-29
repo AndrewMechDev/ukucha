@@ -65,6 +65,8 @@ export default function UnitDashboard() {
   const [detectionOpen, setDetectionOpen] = useState(false);
   const [sensorsCollapsed, setSensorsCollapsed] = useState(false);
   const { data: frame, status: streamStatus } = useUnitStream();
+  const simulated = frame?.env.source === "simulated";
+  const simulationLabel = language === "English" ? "Simulated data" : "Datos simulados";
   const goldenHours = useGoldenHours(unitId);
   const [pressedKeys, setPressedKeys] = useState({
     w: false,
@@ -155,7 +157,9 @@ export default function UnitDashboard() {
     },
   };
   const connectionStatus =
-    streamStatus === "offline" ? "offline" : streamStatus === "connecting" ? "stale" : frame?.env.stale ? "stale" : "online";
+    streamStatus === "offline" ? "offline"
+      : streamStatus === "connecting" || !frame || frame.env.stale ? "stale"
+      : simulated ? "demo" : "online";
 
   return (
     <section className="mission-screen">
@@ -165,7 +169,9 @@ export default function UnitDashboard() {
             <img
               src={frame.image_b64}
               className="unit-camera-feed is-live"
-              alt={`Stream en vivo del ESP32-CAM de ${unit.name}`}
+              alt={simulated
+                ? (language === "English" ? "Simulated video" : "Video simulado")
+                : `Stream de video de ${unit.name}`}
             />
           ) : (
             <span className="unit-camera-message">
@@ -250,27 +256,28 @@ export default function UnitDashboard() {
             <div className="unit-dashboard-identity">
               <strong>{unit.name}</strong>
               <span>{t(unit.zone) || unit.zone}</span>
+              {simulated && <span className="telemetry-card__tag">{simulationLabel}</span>}
               {!frame && <b><i /> {t("datos_placeholder")}</b>}
             </div>
             <div className="unit-dashboard-actions">
-              <button className={flyout === "timeline" ? "is-active" : ""} type="button" onClick={() => openTool("timeline")}>
+              <button className={flyout === "timeline" ? "is-active" : ""} type="button" disabled={simulated} onClick={() => openTool("timeline")}>
                 {icons.timeline}
                 <span>{language === "English" ? "Timeline" : "Timeline"}</span>
               </button>
-              <button className={flyout === "copilot" ? "is-active" : ""} type="button" onClick={() => openTool("copilot")}>
+              <button className={flyout === "copilot" ? "is-active" : ""} type="button" disabled={simulated} onClick={() => openTool("copilot")}>
                 {icons.copilot}
                 <span>{t("copiloto_ia")}</span>
               </button>
             </div>
           </nav>
-          {flyout && <UnitFlyout type={flyout} onClose={() => setFlyout(null)} />}
+          {!simulated && flyout && <UnitFlyout type={flyout} onClose={() => setFlyout(null)} />}
         </div>
-        <div className={`golden-hours golden-hours--mission${goldenHours.expired ? " is-expired" : ""}`}><span>GOLDEN HOURS</span><strong>{goldenHours.label}</strong></div>
+        {!simulated && <div className={`golden-hours golden-hours--mission${goldenHours.expired ? " is-expired" : ""}`}><span>GOLDEN HOURS</span><strong>{goldenHours.label}</strong></div>}
         <aside className={`unit-dashboard-sensors telemetry-deck${sensorsCollapsed ? " is-collapsed" : ""}`}>
           <header className="telemetry-deck__header">
             <div>
               <span>{t("telemetria")}</span>
-              <strong>{t("lecturas_campo")}</strong>
+              <strong>{simulated ? simulationLabel : t("lecturas_campo")}</strong>
             </div>
             {!sensorsCollapsed && <button className="sensor-deck-toggle sensor-deck-toggle--inline" type="button" onClick={() => setSensorsCollapsed(true)} aria-label={language === "English" ? "Hide sensors" : "Ocultar sensores"}><span className="material-symbols-rounded">chevron_right</span></button>}
           </header>
@@ -278,7 +285,7 @@ export default function UnitDashboard() {
           <AudioMetricCard left={telemetry.audio.left} right={telemetry.audio.right} />
           <EnvironmentMetricCard temperature={telemetry.environment.temperatureC} humidity={telemetry.environment.humidityPercent} />
           <PressureMetricCard pressure={telemetry.environment.pressureHpa} />
-          <LocationMetricCard latitude={telemetry.gps.latitude} longitude={telemetry.gps.longitude} valid={telemetry.gps.valid} zone={t(unit.zone) || unit.zone} />
+          <LocationMetricCard latitude={telemetry.gps.latitude} longitude={telemetry.gps.longitude} valid={telemetry.gps.valid} zone={t(unit.zone) || unit.zone} simulated={simulated} />
         </aside>
         {sensorsCollapsed && <button className="sensor-deck-toggle sensor-deck-toggle--floating" type="button" onClick={() => setSensorsCollapsed(false)} aria-label={language === "English" ? "Show sensors" : "Mostrar sensores"}><span className="material-symbols-rounded">chevron_left</span></button>}
       </div>
