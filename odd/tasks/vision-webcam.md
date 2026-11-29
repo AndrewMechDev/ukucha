@@ -69,3 +69,27 @@ The opt-in retry uses the same weights in a separate predictor to avoid mutating
 Implemented and verified with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_webcam_ppe.py -v`: initial RED from the missing helper import, final GREEN with six synthetic tests. Scoped `git diff --check` passed. No real weights were loaded, and no camera or real model inference was used. Recorded raw replay, recall/false-positive measurement, and YOLO26/ONNX experiments remain pending. If the retry helps, also compare a handheld helmet, no helmet, two people, and distant PPE before changing defaults.
 
 V4 implementation: `924f3c0`. Parent reran the six synthetic tests successfully; committed diff checks passed. Local risk assessment: medium; native review off. Webcam A/B and model accuracy are still pending.
+
+## Simultaneous PPE and track continuity
+
+- [ ] V5: Preserve simultaneous accepted PPE detections in the laptop webcam demo, independently of person tracking. Provide an optional short-lived, class-aware PPE tracker and a way to compare the old full-frame tracker path. Extend the profile for simultaneous classes. Route: delegated direct, source plus synthetic regression tests.
+- Acceptance: helmet and glasses can render on the same frame; two objects of one class remain separate; a dropped/upcoming track does not suppress an accepted observation or draw a stale box; camera-visible evidence remains required. Current fall/person and rescue identifiers remain unchanged; no backend, checkpoints, CUDA package, or external changes.
+- Observation: helmet and glasses appear separately in the submitted snapshots; they do not establish model recall, a camera-angle cause, or a hard one-object limit. Installed ByteTrack postprocessing can filter out detections without a matched track. Validate real effect with same-scene A/B later.
+- Verification: stub-only tests, static diff and no camera/real weights. Local-only work unit, forecast 220–350 authored lines, no PR or push.
+
+### Compare simultaneous equipment detections
+
+Use the laptop webcam, keep fall detection enabled, disable rescue, and leave the optional helmet crop retry off for this comparison. Run one mode at a time with equal lighting, camera angle, and duration, and press `q` for the profile.
+
+```powershell
+# Current: display accepted detections; add temporary EPP IDs independently.
+.\.venv\Scripts\python.exe .\ukucha_detector.py --cam 0 --no-rescue --profile --show-all-epp --track-epp
+# Comparison: use ByteTrack output as the source of EPP observations.
+.\.venv\Scripts\python.exe .\ukucha_detector.py --cam 0 --no-rescue --profile --show-all-epp --track-epp --legacy-ppe-track
+```
+
+Compare simultaneous helmet/lens frames, accepted boxes by class, and p95 processing time. The profile samples the latest 600 frames after warm-up; totals are observations, not unique items or recall. In a second comparison, change one camera variable at a time (eye-level first, then tilt or distance). A glasses box does not verify safety eyewear.
+
+The fall detector still tracks person IDs; rescue and PPE-only modes retain legacy ByteTrack where its person or body-part IDs are used. `--track-epp` adds transient same-class overlap IDs (`E1`, `E2`, …), retaining a match for up to 450 ms without drawing any absent observation. IDs can change after occlusion or abrupt movement. The crop retry remains optional and compatible with multiple equipment classes.
+
+Implementation present; acceptance on real webcam remains pending. Stub-only regression: `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_webcam_ppe.py -v` observed RED from missing ID tracker and GREEN with nine tests. Scoped `git diff --check` passed. No hardware, actual inference, checkpoints or network used.

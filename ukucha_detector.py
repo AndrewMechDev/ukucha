@@ -4,7 +4,7 @@ import argparse
 import queue
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from math import ceil
 from pathlib import Path
 
@@ -31,11 +31,12 @@ class WebcamProfile:
         self._frames = deque(maxlen=600)
         self._warmup = 10
 
-    def record(self, milliseconds, full_helmets, final_helmets, matches, people, retry):
+    def record(self, milliseconds, full_helmets, final_helmets, matches, people, retry, equipment_names=()):
         if self._warmup:
             self._warmup -= 1
             return
-        self._frames.append((milliseconds, full_helmets, final_helmets, matches, people, retry))
+        self._frames.append((milliseconds, full_helmets, final_helmets, matches, people, retry,
+                             Counter(equipment_names)))
 
     def print_summary(self):
         print(f"\nPerfil local: {len(self._frames)} cuadros (sin los primeros 10).")
@@ -58,6 +59,13 @@ class WebcamProfile:
         print(f"  Con casco asociado: {sum(row[3] > 0 for row in rows)}")
         print(f"Reintentos: {sum(row[5] is not None for row in self._frames)}; "
               f"cascos recuperados: {sum(row[5] is True for row in self._frames)}")
+        print("Cuadros con casco y lentes simultaneos: "
+              f"{sum('helmet' in row[6] and 'glasses' in row[6] for row in self._frames)}")
+        totals = Counter()
+        for row in self._frames:
+            totals.update(row[6])
+        print("Cajas aceptadas por clase (no objetos unicos): "
+              + (", ".join(f"{name}={count}" for name, count in sorted(totals.items())) or "ninguna"))
 
 
 class ServerNotifier:
@@ -168,6 +176,11 @@ def banner(frame, text, y, color=(255, 255, 255)):
     cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
 
+def use_legacy_ppe_tracker(*, fall_enabled, rescue_enabled, force=False):
+    """Keep ByteTrack where its person or body-part IDs are consumed."""
+    return force or not fall_enabled or rescue_enabled
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cam", type=int, default=0)
@@ -180,6 +193,9 @@ def main():
     parser.add_argument("--route-frac", type=float, default=0.35,
                         help="opcion anterior sin efecto; no se infieren rutas de rescate")
     parser.add_argument("--show-all-epp", action="store_true")
+    parser.add_argument("--track-epp", action="store_true", help="mostrar IDs temporales para cajas de EPP")
+    parser.add_argument("--legacy-ppe-track", action="store_true",
+                        help="usar ByteTrack tambien para las detecciones de EPP; sirve para comparar")
     parser.add_argument("--profile", action="store_true", help="mostrar resumen local de latencia y EPP al salir")
     parser.add_argument("--helmet-roi", action="store_true",
                         help="reintento experimental de casco en la region de la cabeza")
@@ -192,6 +208,8 @@ def main():
     args = parser.parse_args()
     if args.helmet_roi and args.no_epp:
         parser.error("--helmet-roi requiere EPP activo")
+    if (args.track_epp or args.legacy_ppe_track) and args.no_epp:
+        parser.error("el seguimiento de EPP requiere EPP activo")
 
     args.conf_person = max(0.0, min(1.0, args.conf_person))
     args.conf_epp = max(0.0, min(1.0, args.conf_epp))
@@ -228,10 +246,14 @@ def main():
     # ByteTrack registers persistent predictor callbacks; keep crop predictions isolated.
     helmet_detector = EppDetector(device=device) if args.helmet_roi else None
     rescue_detector = None if args.no_rescue else RescueDetector(device=device)
+    ppe_track = use_legacy_ppe_tracker(fall_enabled=fall_detector is not None,
+                                      rescue_enabled=rescue_detector is not None,
+                                      force=args.legacy_ppe_track)
     profile = WebcamProfile() if args.profile else None
     if profile and epp_detector is not None:
         classes = epp_detector.equipment_classes(args.show_all_epp)
         print(f"Clases EPP habilitadas: {', '.join(sorted(classes)) or 'ninguna'}")
+        print(f"Fuente EPP: {'ByteTrack' if ppe_track else 'deteccion directa'}")
     if helmet_detector is not None:
         print(f"Reintento de casco habilitado: hasta un recorte cada {HELMET_RETRY_EVERY} cuadros.")
 
@@ -245,7 +267,7 @@ def main():
 
     prev_time = time.time()
     frame_idx = 0
-    overlay = PersonOverlay()
+    overlay = PersonOverlay(track_epp=args.track_epp)
     rescue_observations = RescueObservations()
     prev_alerta_caida = False
     prev_critica_caida = False
@@ -300,7 +322,7 @@ def main():
             if epp_detector is not None:
                 ppe = epp_detector.process(
                     infer_frame, conf_victim=args.conf_person, conf_epp=args.conf_epp,
-                    show_all_epp=args.show_all_epp, draw=False,
+                    show_all_epp=args.show_all_epp, track=ppe_track, draw=False,
                 )
             epp_end = time.perf_counter() if profile else 0.0
             people = overlay.people(fall_persons, ppe)
@@ -317,7 +339,7 @@ def main():
             entrapment_ids = set(rescue_observations.update(
                 frame, now, people, ppe, result, fresh, args.conf_env,
             ))
-            matches = overlay.draw(frame, people, ppe)
+            matches = overlay.draw(frame, people, ppe, now=now)
             if blocked:
                 draw_blocked_access(frame, blocked)
 
@@ -370,7 +392,7 @@ def main():
                     (end - overlay_start) * 1000,
                     (end - frame_start) * 1000,
                 ), full_helmets, sum(name == "helmet" for name, _, _ in ppe["equipment"]),
-                    len(matches), len(people), retry)
+                    len(matches), len(people), retry, (name for name, _, _ in ppe["equipment"]))
 
             cv2.imshow(window_name, frame)
             if cv2.waitKey(1) & 0xFF == ord('q'):

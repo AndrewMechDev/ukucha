@@ -109,11 +109,51 @@ def retry_helmet(frame, people, ppe, detector, confidence):
     return True
 
 
+class EquipmentTracker:
+    """Assign display IDs by same-class overlap without suppressing observations."""
+
+    MAX_AGE = 0.45
+    MIN_IOU = 0.30
+
+    def __init__(self):
+        self._tracks = {}
+        self._next_id = 1
+
+    def update(self, equipment, now):
+        self._tracks = {tid: obs for tid, obs in self._tracks.items()
+                        if 0 <= now - obs[2] <= self.MAX_AGE}
+        candidates = []
+        for index, (name, box, _) in enumerate(equipment):
+            for tid, (old_name, old_box, _) in self._tracks.items():
+                if name == old_name:
+                    overlap = _iou(box, old_box)
+                    if overlap >= self.MIN_IOU:
+                        candidates.append((-overlap, index, tid))
+
+        matched = {}
+        used = set()
+        for _, index, tid in sorted(candidates):
+            if index not in matched and tid not in used:
+                matched[index] = tid
+                used.add(tid)
+
+        ids = []
+        for index, (name, box, _) in enumerate(equipment):
+            tid = matched.get(index)
+            if tid is None:
+                tid = self._next_id
+                self._next_id += 1
+            self._tracks[tid] = (name, tuple(box), now)
+            ids.append(tid)
+        return ids
+
+
 class PersonOverlay:
     """Use one detector's IDs per mode, smoothing only the rendered rectangle."""
 
-    def __init__(self):
+    def __init__(self, track_epp=False):
         self._visual_boxes = {}
+        self._equipment_tracker = EquipmentTracker() if track_epp else None
 
     @staticmethod
     def people(fall_persons, ppe):
@@ -125,7 +165,7 @@ class PersonOverlay:
             for tid, box in ppe["persons"]
         ]
 
-    def draw(self, canvas, people, ppe):
+    def draw(self, canvas, people, ppe, *, now=None):
         helmet_matches = helmet_associations(people, ppe)
         associated_helmets = set(helmet_matches.values())
 
@@ -149,8 +189,13 @@ class PersonOverlay:
             _label_box(canvas, box, (0, 80, 240) if person["fall_alert"] else COL_PERSON, label)
         self._visual_boxes = active_boxes
 
-        for name, box, confidence in ppe["equipment"]:
-            label = "Casco" if name == "helmet" else f"EPP: {name}"
+        equipment = ppe["equipment"]
+        ids = (self._equipment_tracker.update(equipment, now)
+               if self._equipment_tracker is not None and now is not None else [None] * len(equipment))
+        for (name, box, confidence), tid in zip(equipment, ids):
+            label = {"helmet": "Casco", "glasses": "Lentes"}.get(name, f"EPP: {name}")
+            if tid is not None:
+                label += f" E{tid}"
             _label_box(canvas, box, COL_EQUIP, f"{label} {confidence:.0%}")
         return helmet_matches
 

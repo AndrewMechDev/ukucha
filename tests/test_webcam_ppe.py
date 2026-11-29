@@ -16,9 +16,10 @@ with patch.dict(sys.modules, {
     "detectors.rescue_detector": SimpleNamespace(HAZARD_CLASSES=set(), CONF_ENV_DEFAULT=0.25,
                                                  RescueDetector=Mock()),
 }):
+    import detectors.vision_overlay as overlay_module
     from detectors.epp_detector import EppDetector
-    from detectors.vision_overlay import helmet_associations, retry_helmet
-    from ukucha_detector import WebcamProfile
+    from detectors.vision_overlay import EquipmentTracker, PersonOverlay, helmet_associations, retry_helmet
+    from ukucha_detector import WebcamProfile, use_legacy_ppe_tracker
 
 
 class FakeFrame:
@@ -29,6 +30,48 @@ class FakeFrame:
         return object()
 
 
+class SimultaneousEquipmentTests(unittest.TestCase):
+    def test_only_person_and_rescue_consumers_request_the_legacy_tracker(self):
+        self.assertFalse(use_legacy_ppe_tracker(fall_enabled=True, rescue_enabled=False))
+        self.assertTrue(use_legacy_ppe_tracker(fall_enabled=False, rescue_enabled=False))
+        self.assertTrue(use_legacy_ppe_tracker(fall_enabled=True, rescue_enabled=True))
+        self.assertTrue(use_legacy_ppe_tracker(fall_enabled=True, rescue_enabled=False, force=True))
+
+    def test_current_boxes_are_not_gated_on_tracking_ids(self):
+        detector = EppDetector.__new__(EppDetector)
+        detector.device = "cpu"
+        detector.model = Mock(names={1: "helmet", 2: "glasses"})
+        detector.model.predict.return_value = [SimpleNamespace(boxes=[
+            SimpleNamespace(cls=[1], conf=[0.60], xyxy=[[5, 2, 25, 21]]),
+            SimpleNamespace(cls=[2], conf=[0.90], xyxy=[[9, 15, 20, 22]]),
+            SimpleNamespace(cls=[1], conf=[0.72], xyxy=[[30, 4, 50, 25]]),
+        ])]
+        ppe = detector.process(object(), show_all_epp=True, track=False, draw=False)
+        self.assertEqual(ppe["n_epp"], 3)
+        detector.model.predict.assert_called_once()
+        detector.model.track.assert_not_called()
+        overlay = PersonOverlay(track_epp=True)
+        with patch.object(overlay_module, "_label_box") as draw_box:
+            overlay.draw(object(), [], ppe, now=1.0)
+            labels = [call.args[3] for call in draw_box.call_args_list]
+            draw_box.reset_mock()
+            overlay.draw(object(), [], {**ppe, "equipment": []}, now=1.1)
+            draw_box.assert_not_called()
+        self.assertTrue(labels[0].startswith("Casco E1"))
+        self.assertTrue(labels[1].startswith("Lentes E2"))
+        self.assertTrue(labels[2].startswith("Casco E3"))
+
+    def test_tracks_are_class_aware_one_to_one_and_expire(self):
+        tracker = EquipmentTracker()
+        first = ("helmet", (0, 0, 20, 20), 0.8)
+        second = ("helmet", (5, 0, 25, 20), 0.8)
+        lens = ("glasses", (0, 0, 20, 20), 0.9)
+        self.assertEqual(tracker.update([first, second, lens], 1.0), [1, 2, 3])
+        self.assertEqual(tracker.update([], 1.1), [])
+        self.assertEqual(tracker.update([second, lens, first], 1.2), [2, 3, 1])
+        self.assertEqual(tracker.update([first], 2.0), [4])
+
+
 class HelmetTests(unittest.TestCase):
     def setUp(self):
         self.people = [{"bbox": (40, 0, 200, 380), "head": (120, 40)}]
@@ -36,6 +79,9 @@ class HelmetTests(unittest.TestCase):
 
     def test_crop_clips_and_maps_coordinates(self):
         frame = FakeFrame()
+        lenses = ("glasses", (100, 34, 140, 50), 0.84)
+        self.ppe["equipment"].append(lenses)
+        self.ppe["n_epp"] = 1
         # The fake detector returns crop-relative coordinates for a helmet.
         detector = Mock()
         detector.predict_helmets.side_effect = lambda crop, confidence: [
@@ -43,8 +89,8 @@ class HelmetTests(unittest.TestCase):
         ]
         self.assertTrue(retry_helmet(frame, self.people, self.ppe, detector, 0.30))
         self.assertEqual(frame.crop[0].start, 0)
-        self.assertEqual(self.ppe["equipment"], [("helmet", (95, 10, 145, 40), 0.63)])
-        self.assertEqual(self.ppe["n_epp"], 1)
+        self.assertEqual(self.ppe["equipment"], [lenses, ("helmet", (95, 10, 145, 40), 0.63)])
+        self.assertEqual(self.ppe["n_epp"], 2)
         detector.predict_helmets.assert_called_once()
 
     def test_no_retry_if_helmet_accepted_or_context_ambiguous(self):
@@ -95,8 +141,9 @@ class HelmetTests(unittest.TestCase):
         for _ in range(10):
             profile.record(stage_times, 1, 1, 1, 1, None)
         profile.record(stage_times, 0, 0, 0, 1, None)
-        profile.record(stage_times, 1, 1, 0, 1, None)
-        profile.record((5., 7., 3., None, 1., 17.), 0, 1, 1, 1, True)
+        profile.record(stage_times, 1, 1, 0, 1, None, ["helmet"])
+        profile.record((5., 7., 3., None, 1., 17.), 0, 1, 1, 1, True,
+                       ["helmet", "glasses", "glasses"])
         out = io.StringIO()
         with redirect_stdout(out):
             profile.print_summary()
@@ -107,3 +154,5 @@ class HelmetTests(unittest.TestCase):
         self.assertIn("Con caja, sin asociar a alguien: 1", summary)
         self.assertIn("Con casco asociado: 1", summary)
         self.assertIn("Reintentos: 1; cascos recuperados: 1", summary)
+        self.assertIn("Cuadros con casco y lentes simultaneos: 1", summary)
+        self.assertIn("glasses=2", summary)
