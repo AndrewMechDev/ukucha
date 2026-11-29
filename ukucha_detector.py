@@ -1,13 +1,16 @@
 """Local webcam and clip replay for person, PPE and possible incident observations."""
 
 import argparse
+import hashlib
 import json
 import os
+import platform
 import queue
 import re
 import threading
 import time
 from collections import Counter, deque
+from importlib.metadata import PackageNotFoundError, version
 from math import ceil, isfinite
 from pathlib import Path, PureWindowsPath
 
@@ -261,6 +264,59 @@ def pick_device():
         return "cpu"
 
 
+def model_provenance(model_paths):
+    """Identify enabled checkpoint bytes without including GPU work or file locations."""
+    models = {}
+    try:
+        for role, path in model_paths.items():
+            with path.open("rb") as checkpoint:
+                models[role] = {"name": path.name, "sha256": hashlib.file_digest(checkpoint, "sha256").hexdigest()}
+    except OSError as exc:
+        raise SystemExit(f"No se pudo leer el checkpoint para el perfil ({role}): {exc}") from exc
+    return models
+
+
+def runtime_provenance():
+    versions = {"python": platform.python_version()}
+    for package in ("ultralytics", "torch", "mediapipe"):
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            versions[package] = None
+    return versions
+
+
+def make_person_detector(model_path, device, *, experimental):
+    if not experimental:
+        return FallDetector(model_path=str(model_path), device=device)
+    from ultralytics.utils import checks
+
+    # The pinned loader can try to install modules referenced by a checkpoint.
+    # Fail locally for mismatches instead of changing the benchmark environment.
+    autoinstall = checks.AUTOINSTALL
+    try:
+        checks.AUTOINSTALL = False
+        detector = FallDetector(model_path=str(model_path), device=device)
+    except Exception as exc:
+        raise SystemExit(
+            f"No se pudo cargar el modelo de personas {model_path.name} "
+            f"con el entorno actual ({type(exc).__name__}). "
+            "Verifica que sea un checkpoint .pt compatible o vuelve a YOLOv8n sin --person-model."
+        ) from exc
+    finally:
+        checks.AUTOINSTALL = autoinstall
+    try:
+        # FallDetector consumes detection boxes only and hardcodes class 0 as person.
+        names = detector.model.names
+        person_class = names.get(0) if isinstance(names, dict) else (names[0] if names else None)
+        if detector.model.task != "detect" or person_class != "person":
+            raise ValueError("el checkpoint debe ser de deteccion y tener clase 0 'person'")
+    except Exception as exc:
+        detector.close()
+        raise SystemExit(f"Modelo de personas incompatible: {exc}") from exc
+    return detector
+
+
 def draw_blocked_access(frame, blocked):
     """Draw X over blocked entry points."""
     for name, box, conf in blocked:
@@ -291,6 +347,8 @@ def parse_args(argv=None):
     source.add_argument("--video", metavar="PATH", help="reproducir un archivo local cuadro por cuadro")
     parser.add_argument("--headless", action="store_true", help="reproducir video sin abrir una ventana")
     parser.add_argument("--profile-json", metavar="PATH", help="guardar el perfil de video en un JSON local nuevo")
+    parser.add_argument("--person-model", metavar="PATH",
+                        help="checkpoint local .pt de confianza para personas (predeterminado: YOLOv8n)")
     parser.add_argument("--conf-person", "--conf-victim", dest="conf_person", type=float,
                         default=CONF_VICTIM_DEFAULT, help="umbral para personas y partes corporales")
     parser.add_argument("--conf-epp", type=float, default=CONF_EPP_DEFAULT)
@@ -334,6 +392,15 @@ def parse_args(argv=None):
         parser.error("--helmet-roi requiere EPP activo")
     if (args.track_epp or args.legacy_ppe_track) and args.no_epp:
         parser.error("el seguimiento de EPP requiere EPP activo")
+    if args.person_model is not None:
+        if args.no_fall:
+            parser.error("--person-model requiere deteccion de caidas activa")
+        try:
+            args.person_model = local_file_path(args.person_model)
+            if args.person_model.suffix != ".pt" or not args.person_model.is_file():
+                raise ValueError("--person-model requiere un archivo local .pt existente")
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
 
     args.conf_person = max(0.0, min(1.0, args.conf_person))
     args.conf_epp = max(0.0, min(1.0, args.conf_epp))
@@ -353,26 +420,29 @@ def main(argv=None):
     print(f"Dispositivo: {'cuda:0' if device == 0 else device}")
 
     models_dir = Path(__file__).resolve().parent / "models"
-    required_models = []
+    model_paths = {}
     if not args.no_fall:
-        required_models.append(("yolov8n.pt", "fall detector"))
+        model_paths["person"] = args.person_model or models_dir / "yolov8n.pt"
     if not args.no_epp:
-        required_models.append(("epp_yolo8m.pt", "EPP detector"))
+        model_paths["ppe"] = models_dir / "epp_yolo8m.pt"
     if not args.no_rescue:
-        required_models.append(("drespnet_best.pt", "rescue detector"))
-    for fname, desc in required_models:
-        if not (models_dir / fname).exists():
-            print(f"ERROR: no se encontro models/{fname} (requerido por {desc}).")
-            print(f"  Colocar el archivo en: {models_dir / fname}")
+        model_paths["rescue"] = models_dir / "drespnet_best.pt"
+    for role, path in model_paths.items():
+        if not path.is_file():
+            print(f"ERROR: no se encontro {path.name} (modelo {role}).")
+            print(f"  Colocar el archivo en: {path}")
             if args.video is not None:
                 raise SystemExit(1)
             return
 
+    provenance = model_provenance(model_paths) if args.profile_json is not None else None
+    fall_detector = None if args.no_fall else make_person_detector(
+        model_paths["person"], device, experimental=args.person_model is not None,
+    )
     notifier = None if args.video is not None else ServerNotifier(args.server_url)
     if notifier and notifier.enabled:
         print(f"Eventos de deteccion -> {notifier.url}")
 
-    fall_detector = None if args.no_fall else FallDetector(device=device)
     epp_detector = None if args.no_epp else EppDetector(device=device)
     # ByteTrack registers persistent predictor callbacks; keep crop predictions isolated.
     helmet_detector = EppDetector(device=device) if args.helmet_roi else None
@@ -569,6 +639,8 @@ def main(argv=None):
             "status": status,
             "source": "video",
             "timing": {"nominal_fps": cam.fps, "fallback_frames": cam.fallback_frames},
+            "models": provenance,
+            "runtime": runtime_provenance(),
             "config": {
                 "device": "cuda:0" if device == 0 else device,
                 "fall": not args.no_fall, "ppe": not args.no_epp, "rescue": not args.no_rescue,

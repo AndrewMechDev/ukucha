@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -23,6 +24,14 @@ with patch.dict(sys.modules, {
 
 
 class ReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.ultralytics_checks = SimpleNamespace(AUTOINSTALL=True)
+        dependency = patch.dict(sys.modules, {
+            "ultralytics.utils": SimpleNamespace(checks=self.ultralytics_checks),
+        })
+        dependency.start()
+        self.addCleanup(dependency.stop)
+
     def test_sequential_eof_and_source_clock_fallback(self):
         frames = [object() for _ in range(4)]
         cap = Mock()
@@ -101,6 +110,7 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(payload["processed_frames"], 12)
             self.assertEqual(payload["sampled_frames"], 2)
             self.assertEqual(payload["stages"]["total"]["count"], 2)
+            self.assertEqual(payload["models"], {})
             self.assertNotIn("private-input", body)
 
     def test_rejects_urls_unc_camera_mix_and_live_notifier_before_startup(self):
@@ -128,3 +138,92 @@ class ReplayTests(unittest.TestCase):
                     self.assertEqual(error.exception.code, 2)
                     device.assert_not_called()
             self.assertEqual(report.read_text(encoding="utf-8"), "keep")
+
+    def test_selects_only_an_explicit_local_pt_with_fall_detection_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "candidate.pt"
+            checkpoint.touch()
+            other_format = checkpoint.with_suffix(".onnx")
+            other_format.touch()
+            self.assertIsNone(runner.parse_args([]).person_model)
+            self.assertEqual(runner.parse_args(["--person-model", str(checkpoint)]).person_model,
+                             checkpoint.resolve())
+            for invalid_args in ([str(other_format)], [str(checkpoint.with_suffix(".pt.missing"))],
+                                 ["yolo26n-missing.pt"], ["https://example.test/candidate.pt"],
+                                 [str(checkpoint), "--no-fall"]):
+                with self.subTest(invalid_args=invalid_args), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        runner.parse_args(["--person-model", *invalid_args])
+                    self.assertEqual(error.exception.code, 2)
+
+    def test_replay_reports_selected_checkpoint_identity_without_private_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            checkpoint = directory / "candidate.pt"
+            contents = b"inert checkpoint fixture"
+            checkpoint.write_bytes(contents)
+            video = directory / "private-replay.mp4"
+            video.touch()
+            report = directory / "result.json"
+            frame = Mock(shape=(10, 10, 3))
+            cap = Mock()
+            cap.read.side_effect = [(True, frame)] * 11 + [(False, None)]
+            cap.get.side_effect = lambda prop: 25.0 if prop == "fps" else 0.0
+            fake_cv = SimpleNamespace(VideoCapture=Mock(return_value=cap), CAP_PROP_FPS="fps",
+                                      CAP_PROP_POS_MSEC="pts", CAP_FFMPEG="ffmpeg", putText=Mock(),
+                                      getTextSize=Mock(return_value=((1, 1), 0)), rectangle=Mock(),
+                                      FONT_HERSHEY_SIMPLEX=0)
+            detector = Mock(model=SimpleNamespace(task="detect", names={0: "person"}))
+            detector.process.return_value = {"hay_alerta": False, "hay_critica": False, "personas": []}
+            with patch.object(runner, "FallDetector", return_value=detector) as fall, \
+                    patch.object(runner, "cv2", fake_cv), \
+                    patch.object(runner, "pick_device", return_value="cpu"), redirect_stdout(io.StringIO()):
+                runner.main(["--video", str(video), "--headless", "--profile-json", str(report),
+                             "--person-model", str(checkpoint), "--no-epp", "--no-rescue"])
+            fall.assert_called_once_with(model_path=str(checkpoint.resolve()), device="cpu")
+            detector.close.assert_called_once()
+            raw = report.read_text(encoding="utf-8")
+            payload = json.loads(raw)
+            self.assertEqual(payload["models"], {
+                "person": {"name": "candidate.pt", "sha256": hashlib.sha256(contents).hexdigest()},
+            })
+            self.assertIn("ultralytics", payload["runtime"])
+            self.assertNotIn(directory.name, raw)
+            self.assertNotIn("private-replay", raw)
+
+    def test_incompatible_experimental_model_stops_before_opening_camera(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "candidate.pt"
+            checkpoint.touch()
+            detector = Mock(model=SimpleNamespace(task="detect", names={0: "vehicle", 1: "person"}))
+            with patch.object(runner, "FallDetector", return_value=detector), \
+                    patch.object(runner, "WebcamStream") as camera, \
+                    patch.object(runner, "pick_device", return_value="cpu"), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(SystemExit, "clase 0.*person"):
+                    runner.main(["--person-model", str(checkpoint), "--no-epp", "--no-rescue"])
+            detector.close.assert_called_once()
+            camera.assert_not_called()
+
+    def test_experimental_load_failure_never_enables_ultralytics_auto_install(self):
+        def incompatible_checkpoint(**kwargs):
+            self.assertFalse(self.ultralytics_checks.AUTOINSTALL)
+            raise ModuleNotFoundError("checkpoint module")
+
+        with patch.object(runner, "FallDetector", side_effect=incompatible_checkpoint):
+            with self.assertRaisesRegex(SystemExit, "entorno actual.*ModuleNotFoundError"):
+                runner.make_person_detector(Path("candidate.pt"), "cpu", experimental=True)
+        self.assertTrue(self.ultralytics_checks.AUTOINSTALL)
+
+    def test_default_webcam_still_uses_yolov8n_without_hashing(self):
+        detector = Mock()
+        with patch.object(runner.Path, "is_file", return_value=True), \
+                patch.object(runner, "FallDetector", return_value=detector) as fall, \
+                patch.object(runner, "WebcamStream", return_value=Mock(running=False)), \
+                patch.object(runner, "ServerNotifier", return_value=Mock(enabled=False)), \
+                patch.object(runner, "model_provenance") as model_provenance, \
+                patch.object(runner, "pick_device", return_value="cpu"), redirect_stdout(io.StringIO()):
+            runner.main(["--no-epp", "--no-rescue"])
+        path = Path(fall.call_args.kwargs["model_path"])
+        self.assertEqual(path.parts[-2:], ("models", "yolov8n.pt"))
+        model_provenance.assert_not_called()
+        detector.close.assert_called_once()

@@ -115,8 +115,29 @@ $common = @('--video', '.\clip-epp.mp4', '--headless', '--no-rescue', '--show-al
 
 Check `status`, `processed_frames`, and `sampled_frames` agree before comparing. Reports count accepted boxes by class, simultaneous helmet/glasses, no accepted helmet, association, and retry outcomes. Compare `stages.total.p95_ms` alongside those observations. Timings cover processing and drawing, not decoding, waiting for capture, or displaying a window. Record which frames actually have each item before inferring accuracy. These counts alone are not recall.
 
-Replay does not open a camera or send events. The decoder reads sequentially, uses increasing media timestamps, and falls back to nominal FPS for non-increasing or missing timestamps. It stops with an error if neither gives a usable timeline; check `timing.fallback_frames` when comparing. A decoder read failure after the first frame is treated as EOF; if the clip may be damaged, check the decoded count against the expected length. Headless mode still runs the drawing code so timing includes that work. JSON omits filenames, images and IDs, excludes the first ten frames, and samples up to the last 600. Use short runs or check `window_truncated`; choose new report paths when repeating the experiment.
+Replay does not open a camera or send events. The decoder reads sequentially, uses increasing media timestamps, and falls back to nominal FPS for non-increasing or missing timestamps. It stops with an error if neither gives a usable timeline; check `timing.fallback_frames` when comparing. A decoder read failure after the first frame is treated as EOF; if the clip may be damaged, check the decoded count against the expected length. Headless mode still runs the drawing code so timing includes that work. JSON omits the video filename, images and IDs, excludes the first ten frames, and samples up to the last 600. Use short runs or check `window_truncated`; choose new report paths when repeating the experiment.
 
 Verification: `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_*.py' -v` passed 15 tests after the expected initial RED. A separate synthetic 14-frame, 25 FPS MJPEG file decoded to EOF with 4 sampled frames and all detectors disabled. Scoped `git diff --check` passed. No user video, checkpoint inference or camera was used. Real PPE performance, recall, and YOLO26 comparison remain pending. Rollback scope: CLI/profile, replay tests, profile assertions, and this V6 section.
 
 V6 implementation: `019e790`. Parent reran all 15 tests successfully; final committed diff checks passed. Medium local assessment; native review off. Kept replay, reporting, and their tests together as one 457-line local unit; no PR. Real PPE A/B remains pending.
+
+## Model preparation and simulated dashboard
+
+- [ ] V7: Accept an explicit local person-model checkpoint for opt-in comparisons. Keep YOLOv8n as the default, with the same posture, PPE and rescue behavior. Record model/runtime identity and relevant inference settings in the replay JSON, not private paths. Validate local existing file and fail clearly on misuse or incompatibility. Route: delegated direct. Ramp: synthetic tests only; no weights upgraded/loaded, camera or real benchmark. Forecast 120–220 authored lines.
+- [ ] V8: Use the existing mock transport for coherent synthetic sensor series and surface their source in the API and both sensor views. Mock data must be unmistakably simulated, not regulatory readings or hardware validation. No new firmware protocol or frontend random values. In mock mode use no actual camera/hardware/weights or external persistence; keep hardware mode behavior as-is. Route: delegated direct. Check schema, deterministic packet progression, backend WebSocket wiring and frontend types with local tooling. Forecast 200–350 authored lines.
+
+Delivery: two local work units on `feature/vision-webcam`, no PR or push. Existing no-real-clip constraint remains; true model calibration needs representative labeled images later. Native RDD is off. Preserve unrelated `.atl` and `.claude` changes.
+
+### Compare person checkpoints without changing the default
+
+Use an existing local, trusted Ultralytics detection checkpoint with the lowercase `.pt` extension and `person` as class 0. An experimental checkpoint can execute code when loaded; do not use untrusted files. Support for alternative families such as YOLO26 under the currently installed runtime is not verified. The selector does not update dependencies or replace the default.
+
+```powershell
+$common = @('--video', '.\clip-epp.mp4', '--headless', '--no-rescue', '--show-all-epp')
+.\.venv\Scripts\python.exe .\ukucha_detector.py @common --profile-json .\person-v8.json
+.\.venv\Scripts\python.exe .\ukucha_detector.py @common --person-model .\models\candidate.pt --profile-json .\person-candidate.json
+```
+
+Keep the clip, device, and settings fixed for the comparison. Reports now store each enabled checkpoint's basename and SHA-256 plus installed Python, Ultralytics, PyTorch, and MediaPipe versions; hashing is outside the timed stages. EPP and rescue checkpoint selection, posture, and thresholds are unchanged. No absolute paths, video filename, or images are written to the report.
+
+V7 source verified: expected RED before implementation (selector and provenance missing), then 20 synthetic tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p 'test_*.py' -v`. Scoped `git diff --check` passed. No real checkpoint, video, camera, dependency install or runtime calibration was used. Rollback scope: local CLI model selection, replay provenance, associated tests and this V7 section.
