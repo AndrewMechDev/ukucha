@@ -82,7 +82,6 @@ export default function UnitDashboard() {
   const { t, language } = useLanguage();
   const unit = unitInfo[unitId.toLowerCase()] ?? { name: unitId, zone: "Zona desconocida" };
   const [flyout, setFlyout] = useState<Flyout>(null);
-  const [detectionOpen, setDetectionOpen] = useState(false);
   const [sensorsCollapsed, setSensorsCollapsed] = useState(false);
   const { data: frame, status: streamStatus } = useUnitStream();
   const camera = useBrowserCamera();
@@ -205,17 +204,6 @@ export default function UnitDashboard() {
             </span>
           )}
           <div className="mission-video-texture" aria-hidden="true" />
-          {frame && frame.fall.n_personas > 0 && (
-            <button className="yolo-detection" type="button" onClick={() => setDetectionOpen(true)} aria-label={t("detalle_deteccion")}>
-              <span className="yolo-detection__corner yolo-detection__corner--tl" />
-              <span className="yolo-detection__corner yolo-detection__corner--tr" />
-              <span className="yolo-detection__corner yolo-detection__corner--bl" />
-              <span className="yolo-detection__corner yolo-detection__corner--br" />
-              <span className="yolo-detection__label">
-                {language === "English" ? `PERSON x${frame.fall.n_personas}` : `PERSONA x${frame.fall.n_personas}`}
-              </span>
-            </button>
-          )}
 
           <div className="movement-controls">
             <div className="movement-hud" aria-label="HUD de movimiento WASD">
@@ -330,21 +318,6 @@ export default function UnitDashboard() {
         </aside>
         {sensorsCollapsed && <button className="sensor-deck-toggle sensor-deck-toggle--floating" type="button" onClick={() => setSensorsCollapsed(false)} aria-label={language === "English" ? "Show sensors" : "Mostrar sensores"}><span className="material-symbols-rounded">chevron_left</span></button>}
       </div>
-      {detectionOpen && (
-        <div className="unit-detection-modal-backdrop" role="presentation">
-          <section className="unit-detection-modal" role="dialog" aria-modal="true" aria-labelledby="detection-title">
-            <header>
-              <div>
-                <p className="eyebrow">{t("detalle_deteccion")}</p>
-                <h2 id="detection-title">{t("persona_confianza")}</h2>
-              </div>
-              <button type="button" onClick={() => setDetectionOpen(false)} aria-label={t("cerrar")}>{icons.close}</button>
-            </header>
-            <p>{t("deteccion_capturada", { name: unit.name, zone: t(unit.zone) || unit.zone })}</p>
-            <button type="button" onClick={() => setDetectionOpen(false)}>{t("cerrar")}</button>
-          </section>
-        </div>
-      )}
     </section>
   );
 }

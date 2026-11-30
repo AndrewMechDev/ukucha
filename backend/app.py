@@ -79,6 +79,7 @@ CAM_URL = os.environ.get("UKUCHA_CAM_URL", "http://192.168.4.1/")
 CAM_SOURCE = os.environ.get("UKUCHA_CAM_SOURCE", "auto").strip()
 CAM_INDEX = os.environ.get("UKUCHA_CAM_INDEX", "0").strip()
 ENABLE_VISION_RAW = os.environ.get("UKUCHA_ENABLE_VISION", "auto").strip().lower()
+SHOW_ALL_EPP_RAW = os.environ.get("UKUCHA_SHOW_ALL_EPP", "1").strip().lower()
 ENV_EVERY = int(os.environ.get("UKUCHA_ENV_EVERY", "5"))
 
 # Topologia actual: un unico ESP32-S3 de campo (ver
@@ -153,15 +154,15 @@ class _NullCameraFeed:
         return None
 
 
-def _resolve_enable_vision(use_mock: bool) -> bool:
-    raw = os.environ.get("UKUCHA_ENABLE_VISION", ENABLE_VISION_RAW).strip().lower()
+def _resolve_bool_env(name: str, raw_default: str, *, auto_value: bool) -> bool:
+    raw = os.environ.get(name, raw_default).strip().lower()
     if raw in ("", "auto"):
-        return not use_mock
+        return auto_value
     if raw in ("1", "true", "yes", "on"):
         return True
     if raw in ("0", "false", "no", "off"):
         return False
-    raise ValueError(f"Unsupported UKUCHA_ENABLE_VISION value: {raw!r}")
+    raise ValueError(f"Unsupported {name} value: {raw!r}")
 
 
 def _build_camera_source(use_mock: bool, on_frame) -> tuple[object, str]:
@@ -186,7 +187,8 @@ def _build_camera_source(use_mock: bool, on_frame) -> tuple[object, str]:
 
 def create_app() -> FastAPI:
     telemetry_source = "simulated" if USE_MOCK else "hardware"
-    enable_vision = _resolve_enable_vision(USE_MOCK)
+    enable_vision = _resolve_bool_env("UKUCHA_ENABLE_VISION", ENABLE_VISION_RAW, auto_value=not USE_MOCK)
+    show_all_epp = _resolve_bool_env("UKUCHA_SHOW_ALL_EPP", SHOW_ALL_EPP_RAW, auto_value=True)
     telemetry_store = TelemetryStore(source=telemetry_source)
     detection_service = DetectionService(
         device="cpu" if not enable_vision else None,
@@ -194,6 +196,7 @@ def create_app() -> FastAPI:
         enable_fall=enable_vision,
         enable_epp=enable_vision,
         enable_rescue=enable_vision,
+        show_all_epp=show_all_epp,
     )
     if enable_vision:
         _warmup(detection_service)

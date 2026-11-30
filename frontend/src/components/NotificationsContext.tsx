@@ -61,11 +61,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!frame) return;
-    if (frame.env.source === "simulated") {
-      // Demo telemetry never produces notifications presented as hardware alerts.
-      edgeState.current = initialEdgeState;
-      return;
-    }
+    const simulatedSensors = frame.env.source === "simulated";
+    const sensorSuffix = simulatedSensors ? " (simulado)" : "";
 
     const push = (tipo: string, severity: NotificationSeverity, description: string) => {
       idCounter.current += 1;
@@ -120,11 +117,11 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     }
     const pirNow = !frame.env.stale && frame.env.pir_detected === true;
     if (pirNow && !prev.pir) {
-      push("movimiento_detectado", "caution", "Movimiento detectado por el sensor PIR");
+      push("movimiento_detectado", "caution", `Movimiento detectado por el sensor PIR${sensorSuffix}`);
     }
     const staleNow = frame.audio.stale || frame.env.stale;
     if (staleNow && !prev.stale) {
-      push("senal_debil", "caution", "Datos de telemetria atrasados o enlace inestable");
+      push("senal_debil", "caution", `Datos de telemetria atrasados o enlace inestable${sensorSuffix}`);
     }
 
     edgeState.current = {

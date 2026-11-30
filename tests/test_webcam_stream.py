@@ -179,3 +179,18 @@ class BrowserAndAppCameraTests(unittest.TestCase):
         self.assertEqual(ids, [])
         self.assertTrue(np.array_equal(canvas[30, 30], np.array([50, 16, 44], dtype=np.uint8)))
 
+    def test_show_all_epp_defaults_enabled_and_can_be_disabled(self):
+        with patch.dict(sys.modules, _boundary_stubs()), patch.dict(os.environ, {"UKUCHA_USE_MOCK": "1"}):
+            sys.modules.pop("backend.app", None)
+            sys.modules.pop("backend.services.detection_service", None)
+            from backend.app import create_app
+
+            with patch("backend.app.DetectionService") as ds_cls:
+                create_app()
+                self.assertTrue(ds_cls.call_args.kwargs["show_all_epp"])
+
+            with patch.dict(os.environ, {"UKUCHA_SHOW_ALL_EPP": "0"}):
+                with patch("backend.app.DetectionService") as ds_cls:
+                    create_app()
+                    self.assertFalse(ds_cls.call_args.kwargs["show_all_epp"])
+
