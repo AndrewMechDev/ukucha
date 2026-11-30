@@ -54,9 +54,14 @@ class SimulatedTelemetryTests(unittest.TestCase):
         with patch("backend.services.telemetry_store.time.monotonic", return_value=10):
             store.update(self._samples(0)[0])
             self.assertFalse(store.get_env()["stale"])
+            self.assertIsNotNone(store.get_env()["dust_ugm3"])
         with patch("backend.services.telemetry_store.time.monotonic", return_value=16):
             self.assertTrue(store.get_env()["stale"])
             self.assertEqual(EnvState(**store.get_env()).source, "simulated")
+
+        hw_store = TelemetryStore(source="hardware", stale_after_s=5)
+        hw_store.update(self._samples(0)[0])
+        self.assertIsNone(hw_store.get_env()["dust_ugm3"])
 
     def test_websocket_demo_uses_only_local_simulation(self):
         forbidden = Mock(side_effect=AssertionError("real device, weights or service opened"))

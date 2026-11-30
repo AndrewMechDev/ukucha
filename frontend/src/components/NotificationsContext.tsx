@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useUnitStream } from "../hooks/useUnitStream";
 
-export type NotificationSeverity = "critical" | "caution";
+export type NotificationSeverity = "critical" | "caution" | "safe";
 
 export type AppNotification = {
   id: number;
@@ -37,6 +37,8 @@ type EdgeState = {
   critica: boolean;
   entrapments: ReadonlySet<string>;
   pir: boolean;
+  gasHigh: boolean;
+  dustHigh: boolean;
   stale: boolean;
 };
 
@@ -45,6 +47,8 @@ const initialEdgeState: EdgeState = {
   critica: false,
   entrapments: new Set<string>(),
   pir: false,
+  gasHigh: false,
+  dustHigh: false,
   stale: false,
 };
 
@@ -119,6 +123,21 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     if (pirNow && !prev.pir) {
       push("movimiento_detectado", "caution", `Movimiento detectado por el sensor PIR${sensorSuffix}`);
     }
+    const mq1 = frame.env.gas?.mq1 ?? null;
+    const mq2 = frame.env.gas?.mq2 ?? null;
+    const gasHighNow = simulatedSensors && !frame.env.stale && ((mq1 !== null && mq1 >= 1150) || (mq2 !== null && mq2 >= 720));
+    if (gasHighNow && !prev.gasHigh) {
+      push("gas_elevado", "critical", "Pico relativo de gas en MQ7/MQ136 (simulado)");
+    } else if (!gasHighNow && prev.gasHigh && !frame.env.stale) {
+      push("ambiente_optimo", "safe", "Niveles de gas de vuelta en rango óptimo (simulado)");
+    }
+    const dust = frame.env.dust_ugm3 ?? null;
+    const dustHighNow = simulatedSensors && !frame.env.stale && dust !== null && dust >= 55;
+    if (dustHighNow && !prev.dustHigh) {
+      push("polvo_elevado", "caution", "Material particulado PM2.5 elevado (simulado)");
+    } else if (!dustHighNow && prev.dustHigh && !frame.env.stale) {
+      push("ambiente_optimo", "safe", "Calidad de aire y polvo en rango óptimo (simulado)");
+    }
     const staleNow = frame.audio.stale || frame.env.stale;
     if (staleNow && !prev.stale) {
       push("senal_debil", "caution", `Datos de telemetria atrasados o enlace inestable${sensorSuffix}`);
@@ -129,6 +148,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       critica: frame.fall.hay_critica,
       entrapments,
       pir: pirNow,
+      gasHigh: gasHighNow,
+      dustHigh: dustHighNow,
       stale: staleNow,
     };
   }, [frame]);

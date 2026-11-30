@@ -194,3 +194,10 @@ class BrowserAndAppCameraTests(unittest.TestCase):
                     create_app()
                     self.assertFalse(ds_cls.call_args.kwargs["show_all_epp"])
 
+            with patch.dict(os.environ, {"UKUCHA_ENABLE_VISION": "1", "UKUCHA_ENABLE_RESCUE": "0"}):
+                with patch("backend.app.DetectionService") as ds_cls, patch("backend.app._warmup"):
+                    create_app()
+                    self.assertTrue(ds_cls.call_args.kwargs["enable_fall"])
+                    self.assertTrue(ds_cls.call_args.kwargs["enable_epp"])
+                    self.assertFalse(ds_cls.call_args.kwargs["enable_rescue"])
+

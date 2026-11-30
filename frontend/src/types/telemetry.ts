@@ -57,6 +57,7 @@ export type EnvState = {
   gas: GasLevels | null;
   pir_detected: boolean | null;
   climate: ClimateReading | null;
+  dust_ugm3?: number | null;
   stale: boolean;
   source?: TelemetrySource;
 };

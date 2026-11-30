@@ -12,6 +12,7 @@ desde el loop de broadcast (asyncio, otro hilo del proceso).
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Optional
@@ -30,11 +31,13 @@ class TelemetryStore:
         self._lock = threading.Lock()
         self._packet: Optional[TelemetryPacket] = None
         self._received_at: Optional[float] = None
+        self._sample_index = 0
 
     def update(self, packet: TelemetryPacket) -> None:
         with self._lock:
             self._packet = packet
             self._received_at = time.monotonic()
+            self._sample_index += 1
 
     def get_audio(self) -> dict:
         packet, stale = self._snapshot()
@@ -46,15 +49,23 @@ class TelemetryStore:
         packet, stale = self._snapshot()
         if packet is None:
             return {"gps": None, "gas": None, "pir_detected": None, "climate": None,
-                    "stale": True, "source": self._source}
+                    "dust_ugm3": None, "stale": True, "source": self._source}
         return {
             "gps": packet.gps,
             "gas": packet.gas,
             "pir_detected": packet.pir_detected,
             "climate": packet.climate,
+            "dust_ugm3": self._emulated_dust() if self._source == "simulated" else None,
             "stale": stale,
             "source": self._source,
         }
+
+    def _emulated_dust(self) -> float:
+        # Smooth synthetic PM2.5 wave for demo mode (~22 ug/m3 baseline with periodic peaks ~85).
+        elapsed = self._sample_index * 0.1
+        cycle = elapsed % 30.0
+        spike = math.sin(math.pi * (cycle - 6.0) / 5.0) if 6.0 <= cycle <= 11.0 else 0.0
+        return round(22.0 + 4.0 * math.sin(elapsed * 0.25) + 60.0 * spike, 1)
 
     def _snapshot(self) -> tuple[Optional[TelemetryPacket], bool]:
         with self._lock:

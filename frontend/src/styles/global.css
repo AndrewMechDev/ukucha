@@ -2168,6 +2168,10 @@ body {
   color: var(--critical);
 }
 
+.alerts-status-tag--safe {
+  color: var(--safe);
+}
+
 .alert-unit {
   display: flex;
   min-width: 0;
@@ -2613,8 +2617,16 @@ body {
   color: var(--critical);
 }
 
+.alerts-status-tag--safe {
+  color: var(--safe);
+}
+
 .alerts-panel-modal .alerts-filter-chip.alerts-status-tag--caution {
   color: var(--caution);
+}
+
+.alerts-panel-modal .alerts-filter-chip.alerts-status-tag--safe {
+  color: var(--safe);
 }
 
 .alerts-panel-modal .alert-state-chip--acknowledged {

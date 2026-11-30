@@ -64,6 +64,7 @@ class EnvState(BaseModel):
     gas: Optional[GasLevels] = None  # mq1 (MQ7) / mq2 (MQ136), ADC crudo
     pir_detected: Optional[bool] = None  # HC-SR501, ver schemas/uplink.py
     climate: Optional[ClimateReading] = None
+    dust_ugm3: Optional[float] = None  # Emulado solo en demo; hardware no trae PM2.5
     stale: bool
     source: TelemetrySource = "unknown"
 

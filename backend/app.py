@@ -79,6 +79,7 @@ CAM_URL = os.environ.get("UKUCHA_CAM_URL", "http://192.168.4.1/")
 CAM_SOURCE = os.environ.get("UKUCHA_CAM_SOURCE", "auto").strip()
 CAM_INDEX = os.environ.get("UKUCHA_CAM_INDEX", "0").strip()
 ENABLE_VISION_RAW = os.environ.get("UKUCHA_ENABLE_VISION", "auto").strip().lower()
+ENABLE_RESCUE_RAW = os.environ.get("UKUCHA_ENABLE_RESCUE", "auto").strip().lower()
 SHOW_ALL_EPP_RAW = os.environ.get("UKUCHA_SHOW_ALL_EPP", "1").strip().lower()
 ENV_EVERY = int(os.environ.get("UKUCHA_ENV_EVERY", "5"))
 
@@ -188,6 +189,7 @@ def _build_camera_source(use_mock: bool, on_frame) -> tuple[object, str]:
 def create_app() -> FastAPI:
     telemetry_source = "simulated" if USE_MOCK else "hardware"
     enable_vision = _resolve_bool_env("UKUCHA_ENABLE_VISION", ENABLE_VISION_RAW, auto_value=not USE_MOCK)
+    enable_rescue = _resolve_bool_env("UKUCHA_ENABLE_RESCUE", ENABLE_RESCUE_RAW, auto_value=enable_vision)
     show_all_epp = _resolve_bool_env("UKUCHA_SHOW_ALL_EPP", SHOW_ALL_EPP_RAW, auto_value=True)
     telemetry_store = TelemetryStore(source=telemetry_source)
     detection_service = DetectionService(
@@ -195,7 +197,7 @@ def create_app() -> FastAPI:
         env_every=ENV_EVERY,
         enable_fall=enable_vision,
         enable_epp=enable_vision,
-        enable_rescue=enable_vision,
+        enable_rescue=enable_rescue,
         show_all_epp=show_all_epp,
     )
     if enable_vision:

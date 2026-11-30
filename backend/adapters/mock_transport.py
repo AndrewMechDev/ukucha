@@ -87,8 +87,12 @@ class MockTransport:
 
         # Raw illustrative ADC counts, not gas concentration or safety limits.
         drift = math.sin(elapsed * 0.15 + self._phase)
-        mq7 = round(840 + 70 * drift)
-        mq136 = round(520 + 45 * math.sin(elapsed * 0.15 + self._phase + 0.6))
+        mq7_cycle = (elapsed + self._phase) % 26.0
+        mq7_spike = math.sin(math.pi * (mq7_cycle - 4.0) / 5.0) if 4.0 <= mq7_cycle <= 9.0 else 0.0
+        mq136_cycle = (elapsed + self._phase) % 34.0
+        mq136_spike = math.sin(math.pi * (mq136_cycle - 15.0) / 5.0) if 15.0 <= mq136_cycle <= 20.0 else 0.0
+        mq7 = round(840 + 70 * drift + 480 * mq7_spike)
+        mq136 = round(520 + 45 * math.sin(elapsed * 0.15 + self._phase + 0.6) + 280 * mq136_spike)
         heading = elapsed * 0.045 + self._phase
         lat = -16.4090 + 0.00018 * math.sin(heading)
         lon = -71.5375 + 0.00018 * math.cos(heading)

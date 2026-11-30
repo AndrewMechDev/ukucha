@@ -65,6 +65,11 @@ export default function UnitSensors() {
           <b>Nivel relativo, sin calibrar a ppm</b>
         </article>
         <article className="telemetry-card sensor-data-card">
+          <span className="telemetry-card__label">POLVO EN SUSPENSIÓN (PM2.5)</span>
+          <strong>{valueOrPlaceholder(frame?.env.dust_ugm3 ?? null, 1)} <small>µg/m³</small></strong>
+          <b>{simulated ? "Valor emulado, sin sensor físico" : "Sin sensor físico en unidad"}</b>
+        </article>
+        <article className="telemetry-card sensor-data-card">
           <span className="telemetry-card__label">PRESENCIA (PIR)</span>
           <strong>{pir == null ? "N/D" : pir ? "Detectado" : "Sin detección"}</strong>
           <b className={pir && !simulated ? "sensor-warning" : ""}>

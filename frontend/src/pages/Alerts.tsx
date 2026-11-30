@@ -29,7 +29,8 @@ const icons = {
 };
 
 function SeverityTag({ severity }: { severity: NotificationSeverity }) {
-  return <span className={`alerts-status-tag alerts-status-tag--${severity} alerts-filter-chip`}>{severity === "critical" ? "Crítica" : "Advertencia"}</span>;
+  const label = severity === "critical" ? "Crítica" : severity === "safe" ? "Óptimo" : "Advertencia";
+  return <span className={`alerts-status-tag alerts-status-tag--${severity} alerts-filter-chip`}>{label}</span>;
 }
 
 export function EmptyAlerts() {
@@ -42,7 +43,7 @@ function AlertModal({ alert, onBack, onAcknowledge, onViewUnit }: { alert: AppNo
       <header className="alerts-detail-header">
         <button className="alerts-detail-back" type="button" onClick={onBack}><span className="material-symbols-rounded">arrow_back</span><span>Alertas</span></button>
       </header>
-      <div className="alerts-detail-heading"><p className="eyebrow">DETALLE DE ALERTA</p><h2 id="alert-modal-title">{alert.severity === "critical" ? "Alerta crítica" : "Alerta de precaución"}</h2></div>
+      <div className="alerts-detail-heading"><p className="eyebrow">DETALLE DE ALERTA</p><h2 id="alert-modal-title">{alert.severity === "critical" ? "Alerta crítica" : alert.severity === "safe" ? "Ambiente óptimo" : "Alerta de precaución"}</h2></div>
       <div className={`alerts-modal__summary alerts-modal__summary--${alert.severity}`}>
         <SeverityTag severity={alert.severity} />
         <strong>{alert.unit} · {alert.zone}</strong>
