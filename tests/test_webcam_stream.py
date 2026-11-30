@@ -23,7 +23,7 @@ def _boundary_stubs():
         ),
         "detectors.fall_detector": SimpleNamespace(FallDetector=forbidden, MODELO_YOLO="default.pt"),
         "detectors.rescue_detector": SimpleNamespace(
-            HAZARD_CLASSES=set(), CONF_ENV_DEFAULT=0.25, RescueDetector=forbidden,
+            HAZARD_CLASSES={"rubble"}, CONF_ENV_DEFAULT=0.25, RescueDetector=forbidden,
         ),
         "detectors.vision_overlay": SimpleNamespace(
             PersonOverlay=lambda: SimpleNamespace(
@@ -145,3 +145,37 @@ class BrowserAndAppCameraTests(unittest.TestCase):
         self.assertEqual(decoded.shape[:2], (120, 160))
         self.assertGreater(int(decoded[60, 80, 1]), 180)
         self.assertLess(int(decoded[60, 80, 0]), 40)
+
+    def test_rescue_observations_blends_rubble_mask_without_type_error(self):
+        stubs = _boundary_stubs()
+        stubs["detectors.epp_detector"] = SimpleNamespace(
+            COL_EQUIP=(0, 200, 200),
+            COL_PERSON=(200, 200, 0),
+            _label_box=lambda *_a: None,
+        )
+        with patch.dict(sys.modules, stubs):
+            sys.modules.pop("detectors.vision_overlay", None)
+            from detectors.vision_overlay import RescueObservations
+
+            canvas = np.zeros((100, 100, 3), dtype=np.uint8)
+            box = SimpleNamespace(cls=[0], conf=[0.9])
+            poly = np.array([[10, 10], [50, 10], [50, 50], [10, 50]], dtype=np.float32)
+            fake_result = SimpleNamespace(
+                boxes=[box],
+                masks=SimpleNamespace(xy=[poly]),
+                names={0: "rubble"},
+            )
+            obs = RescueObservations()
+            ids = obs.update(
+                canvas,
+                now=1.0,
+                people=[],
+                ppe={"persons": [], "bodyparts": [], "equipment": [], "enabled": False},
+                result=fake_result,
+                fresh=True,
+                confidence=0.25,
+            )
+
+        self.assertEqual(ids, [])
+        self.assertTrue(np.array_equal(canvas[30, 30], np.array([50, 16, 44], dtype=np.uint8)))
+

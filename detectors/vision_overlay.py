@@ -262,7 +262,9 @@ class RescueObservations:
             return []
         mask = _rubble_mask(result, (h, w), confidence)
         marked = mask.astype(bool)
-        canvas[marked] = (0.72 * canvas[marked] + 0.28 * (180, 60, 160)).astype(np.uint8)
+        if np.any(marked):
+            tint = np.array((180, 60, 160), dtype=np.float32)
+            canvas[marked] = (0.72 * canvas[marked] + 0.28 * tint).astype(np.uint8)
         candidates = {}
         for key, (box, person) in observations.items():
             if person is None:

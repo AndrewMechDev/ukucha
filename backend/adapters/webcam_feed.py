@@ -34,9 +34,9 @@ class WebcamFeed:
         on_frame: FrameCallback,
         source: Union[int, str] = 0,
         fps: float = 12.0,
-        width: int = 640,
-        height: int = 480,
-        jpeg_quality: int = 80,
+        width: int = 1280,
+        height: int = 720,
+        jpeg_quality: int = 85,
     ) -> None:
         self._on_frame = on_frame
         self._source = _normalize_source(source)

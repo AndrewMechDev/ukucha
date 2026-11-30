@@ -4,9 +4,9 @@ import { wsUrl } from "../services/ws";
 export type BrowserCameraError = "unsupported" | "permission" | "connection" | "unavailable";
 
 const CAPTURE_INTERVAL_MS = 100;
-const MAX_FRAME_WIDTH = 640;
-const JPEG_QUALITY = 0.72;
-const MAX_BUFFERED_BYTES = 262_144;
+const MAX_FRAME_WIDTH = 1280;
+const JPEG_QUALITY = 0.85;
+const MAX_BUFFERED_BYTES = 524_288;
 
 export function useBrowserCamera() {
   const [active, setActive] = useState(false);
@@ -77,7 +77,7 @@ export function useBrowserCamera() {
         video: {
           facingMode: { ideal: "environment" },
           width: { ideal: MAX_FRAME_WIDTH },
-          height: { ideal: 480 },
+          height: { ideal: 720 },
         },
         audio: false,
       });
