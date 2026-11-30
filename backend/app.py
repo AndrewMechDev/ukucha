@@ -41,6 +41,8 @@ from backend.adapters.mock_camera import MockCameraFeed
 from backend.adapters.mock_transport import MockTransport
 from backend.adapters.null_adapter import NullPersistenceAdapter
 from backend.adapters.udp_transport import UdpTransport
+from backend.adapters.webcam_feed import WebcamFeed
+from backend.api.ws_camera import router as camera_router
 from backend.api.ws_commands import router as commands_router
 from backend.api.ws_stream import router as stream_router
 from backend.ports.persistence import PersistenceBackend
@@ -74,6 +76,9 @@ USE_MOCK = os.environ.get("UKUCHA_USE_MOCK", "1") != "0"
 TELEMETRY_PORT = int(os.environ.get("UKUCHA_TELEMETRY_PORT", "5002"))
 CONTROL_PORT = int(os.environ.get("UKUCHA_CONTROL_PORT", "4210"))
 CAM_URL = os.environ.get("UKUCHA_CAM_URL", "http://192.168.4.1/")
+CAM_SOURCE = os.environ.get("UKUCHA_CAM_SOURCE", "auto").strip()
+CAM_INDEX = os.environ.get("UKUCHA_CAM_INDEX", "0").strip()
+ENABLE_VISION_RAW = os.environ.get("UKUCHA_ENABLE_VISION", "auto").strip().lower()
 ENV_EVERY = int(os.environ.get("UKUCHA_ENV_EVERY", "5"))
 
 # Topologia actual: un unico ESP32-S3 de campo (ver
@@ -140,22 +145,63 @@ async def _broadcast_loop(app: FastAPI) -> None:
                 app.state.stream_clients.discard(ws)
 
 
+class _NullCameraFeed:
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
+
+def _resolve_enable_vision(use_mock: bool) -> bool:
+    raw = os.environ.get("UKUCHA_ENABLE_VISION", ENABLE_VISION_RAW).strip().lower()
+    if raw in ("", "auto"):
+        return not use_mock
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Unsupported UKUCHA_ENABLE_VISION value: {raw!r}")
+
+
+def _build_camera_source(use_mock: bool, on_frame) -> tuple[object, str]:
+    raw = os.environ.get("UKUCHA_CAM_SOURCE", CAM_SOURCE).strip()
+    mode = ("mock" if use_mock else "mjpeg") if raw.lower() in ("", "auto") else raw
+    lowered = mode.lower()
+
+    if lowered == "mock":
+        return MockCameraFeed(on_frame=on_frame), "mock"
+    if lowered == "mjpeg":
+        return MjpegClient(url=CAM_URL, on_frame=on_frame), CAM_URL
+    if lowered == "browser":
+        return _NullCameraFeed(), "browser"
+    if lowered == "webcam" or lowered.startswith("webcam:"):
+        _, _, suffix = mode.partition(":")
+        source = suffix.strip() or os.environ.get("UKUCHA_CAM_INDEX", CAM_INDEX).strip() or "0"
+        return WebcamFeed(on_frame=on_frame, source=source), f"webcam:{source}"
+    raise ValueError(
+        f"Unsupported UKUCHA_CAM_SOURCE={mode!r}; expected auto, mock, mjpeg, browser, or webcam[:index]"
+    )
+
+
 def create_app() -> FastAPI:
     telemetry_source = "simulated" if USE_MOCK else "hardware"
+    enable_vision = _resolve_enable_vision(USE_MOCK)
     telemetry_store = TelemetryStore(source=telemetry_source)
     detection_service = DetectionService(
-        device="cpu" if USE_MOCK else None,
+        device="cpu" if not enable_vision else None,
         env_every=ENV_EVERY,
-        enable_fall=not USE_MOCK,
-        enable_epp=not USE_MOCK,
-        enable_rescue=not USE_MOCK,
+        enable_fall=enable_vision,
+        enable_epp=enable_vision,
+        enable_rescue=enable_vision,
     )
-    if not USE_MOCK:
+    if enable_vision:
         _warmup(detection_service)
 
     persistence_backend = _build_persistence_backend()
     persistence_worker = PersistenceWorker(persistence_backend)
     event_detector = EventDetector()
+    browser_cam_clients: set = set()
 
     def _on_detection_result(result: dict) -> None:
         try:
@@ -177,12 +223,15 @@ def create_app() -> FastAPI:
 
     detection_worker = DetectionWorker(detection_service, on_result=_on_detection_result)
 
-    # Video: el ESP32-CAM real sirve su propio stream HTTP MJPEG (canal WiFi
-    # separado del enlace de sensores) -- no hay fragmentacion que reensamblar.
-    if USE_MOCK:
-        camera_source = MockCameraFeed(on_frame=detection_worker.submit_frame)
-    else:
-        camera_source = MjpegClient(url=CAM_URL, on_frame=detection_worker.submit_frame)
+    def _submit_background_frame(frame_id: int, jpeg_bytes: bytes, timestamp_ms: int) -> None:
+        # Pause synthetic/background frames while a live browser camera is streaming.
+        if browser_cam_clients:
+            return
+        detection_worker.submit_frame(frame_id, jpeg_bytes, timestamp_ms)
+
+    # Video: por defecto ESP32-CAM MJPEG en hardware o MockCameraFeed en mock,
+    # pero admite webcam local (webcam:0) o espera frames del navegador (browser).
+    camera_source, camera_label = _build_camera_source(USE_MOCK, _submit_background_frame)
 
     # send_fn referencia serial_manager, definido mas abajo -- valido porque
     # el lambda solo se ejecuta despues de que serial_manager ya exista
@@ -231,9 +280,10 @@ def create_app() -> FastAPI:
         serial_manager.start()
         broadcast_task = asyncio.create_task(_broadcast_loop(app))
         logger.info(
-            "Backend UKUCHA arriba (sensores=%s, camara=%s, persistencia=%s)",
+            "Backend UKUCHA arriba (sensores=%s, camara=%s, vision=%s, persistencia=%s)",
             "MockTransport" if USE_MOCK else f"UDP:{TELEMETRY_PORT}/{CONTROL_PORT}",
-            "MockCameraFeed" if USE_MOCK else CAM_URL,
+            camera_label,
+            enable_vision,
             type(persistence_backend).__name__,
         )
         try:
@@ -260,14 +310,23 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.state.stream_clients = set()
+    app.state.browser_cam_clients = browser_cam_clients
+    app.state.detection_worker = detection_worker
     app.state.output_queue = asyncio.Queue(maxsize=4)
     app.state.command_service = command_service
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok", "telemetry_source": telemetry_source}
+        return {
+            "status": "ok",
+            "telemetry_source": telemetry_source,
+            "camera_source": "browser" if browser_cam_clients else camera_label,
+            "vision_enabled": enable_vision,
+            "browser_camera_connected": bool(browser_cam_clients),
+        }
 
     app.include_router(stream_router)
+    app.include_router(camera_router)
     app.include_router(commands_router)
     return app
 

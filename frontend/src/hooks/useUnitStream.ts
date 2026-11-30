@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { wsUrl } from "../services/ws";
 import type { EnrichedFrameOutput } from "../types/telemetry";
 
 export type StreamStatus = "connecting" | "online" | "offline";
 
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
-
-function streamUrl(): string {
-  const explicit = import.meta.env.VITE_WS_URL as string | undefined;
-  if (explicit) return `${explicit}/ws/stream`;
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws/stream`;
-}
 
 /** Se conecta a /ws/stream (via proxy de Vite en dev) y expone el ultimo
  * EnrichedFrameOutput recibido. Reconecta solo con backoff exponencial si
@@ -30,7 +24,7 @@ export function useUnitStream() {
     const connect = () => {
       if (cancelled) return;
       setStatus((prev) => (prev === "online" ? prev : "connecting"));
-      socket = new WebSocket(streamUrl());
+      socket = new WebSocket(wsUrl("/ws/stream"));
 
       socket.onopen = () => {
         backoffRef.current = RECONNECT_INITIAL_MS;

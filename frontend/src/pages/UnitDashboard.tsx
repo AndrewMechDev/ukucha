@@ -9,6 +9,7 @@ import {
   type TelemetrySnapshot,
 } from "../components/TelemetryCards";
 import { useLanguage } from "../components/LanguageContext";
+import { useBrowserCamera, type BrowserCameraError } from "../hooks/useBrowserCamera";
 import { useUnitStream } from "../hooks/useUnitStream";
 import { useGoldenHours } from "../hooks/useGoldenHours";
 import { apiPost } from "../services/api";
@@ -25,10 +26,29 @@ const unitInfo: Record<string, UnitInfo> = {
 
 const icons = {
   back: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" /></svg>,
+  camera: <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="13" height="10" rx="2" /><path d="m16 10 5-3v10l-5-3Z" /></svg>,
+  cameraOff: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 10 21 7v10l-5-3M3 3l18 18M9 7h5a2 2 0 0 1 2 2v2m0 4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 1.4-1.9" /></svg>,
   timeline: <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg>,
   copilot: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v10H9l-4 3V6Z" /><path d="M8 10h.01M12 10h.01M16 10h.01" /></svg>,
   close: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>,
 };
+
+function formatCameraError(error: BrowserCameraError | null, language: string): string | null {
+  if (!error) return null;
+  const en = language === "English";
+  if (error === "unsupported") {
+    return en
+      ? "Browser camera requires HTTPS or localhost"
+      : "La cámara del navegador requiere HTTPS o localhost";
+  }
+  if (error === "permission") {
+    return en ? "Camera permission denied" : "Permiso de cámara denegado";
+  }
+  if (error === "connection") {
+    return en ? "Camera socket disconnected" : "Se perdió la conexión de cámara";
+  }
+  return en ? "No local camera available" : "No hay cámara local disponible";
+}
 
 function UnitFlyout({ type, onClose }: { type: Exclude<Flyout, null>; onClose: () => void }) {
   const { t, language } = useLanguage();
@@ -65,6 +85,8 @@ export default function UnitDashboard() {
   const [detectionOpen, setDetectionOpen] = useState(false);
   const [sensorsCollapsed, setSensorsCollapsed] = useState(false);
   const { data: frame, status: streamStatus } = useUnitStream();
+  const camera = useBrowserCamera();
+  const cameraErrorText = formatCameraError(camera.error, language);
   const simulated = frame?.env.source === "simulated";
   const simulationLabel = language === "English" ? "Simulated data" : "Datos simulados";
   const goldenHours = useGoldenHours(unitId);
@@ -169,9 +191,11 @@ export default function UnitDashboard() {
             <img
               src={frame.image_b64}
               className="unit-camera-feed is-live"
-              alt={simulated
-                ? (language === "English" ? "Simulated video" : "Video simulado")
-                : `Stream de video de ${unit.name}`}
+              alt={camera.active
+                ? (language === "English" ? "Live camera feed" : "Cámara en vivo")
+                : simulated
+                  ? (language === "English" ? "Simulated video" : "Video simulado")
+                  : `Stream de video de ${unit.name}`}
             />
           ) : (
             <span className="unit-camera-message">
@@ -257,9 +281,26 @@ export default function UnitDashboard() {
               <strong>{unit.name}</strong>
               <span>{t(unit.zone) || unit.zone}</span>
               {simulated && <span className="telemetry-card__tag">{simulationLabel}</span>}
+              {cameraErrorText && <span className="telemetry-card__tag">{cameraErrorText}</span>}
               {!frame && <b><i /> {t("datos_placeholder")}</b>}
             </div>
             <div className="unit-dashboard-actions">
+              <button
+                className={camera.active ? "is-active" : ""}
+                type="button"
+                disabled={camera.starting}
+                onClick={camera.toggle}
+                title={cameraErrorText ?? undefined}
+              >
+                {camera.active ? icons.cameraOff : icons.camera}
+                <span>
+                  {camera.starting
+                    ? (language === "English" ? "Starting..." : "Iniciando...")
+                    : camera.active
+                      ? (language === "English" ? "Stop camera" : "Detener cámara")
+                      : (language === "English" ? "Use camera" : "Usar cámara")}
+                </span>
+              </button>
               <button className={flyout === "timeline" ? "is-active" : ""} type="button" disabled={simulated} onClick={() => openTool("timeline")}>
                 {icons.timeline}
                 <span>{language === "English" ? "Timeline" : "Timeline"}</span>

@@ -20,6 +20,8 @@ services:
     envVars:
       - key: VITE_API_URL
         value: https://ukucha-backend.onrender.com/api
+      - key: VITE_WS_URL
+        value: wss://ukucha-backend.onrender.com
     routes:
       - type: rewrite
         source: /*
